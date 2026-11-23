@@ -251,6 +251,7 @@ export default function FeedbackForm() {
   const [category, setCategory] = useState<FeedbackCategory>('Thought');
   const [rating, setRating] = useState(0);
   const [hoveredRating, setHoveredRating] = useState(0);
+  const [ratingWarning, setRatingWarning] = useState(false);
   const [message, setMessage] = useState('');
   const [honeypot, setHoneypot] = useState('');
   const [submissionState, setSubmissionState] = useState<SubmissionState>('idle');
@@ -477,9 +478,17 @@ export default function FeedbackForm() {
     event.preventDefault();
     const trimmedMessage = message.trim();
     const chosenName = deviceHandle || 'Anonymous';
-    if (!rating || !trimmedMessage || trimmedMessage.length > 1000) {
+    if (!trimmedMessage) {
+      return;
+    }
+    if (!rating) {
+      setRatingWarning(true);
+      return;
+    }
+    setRatingWarning(false);
+    if (trimmedMessage.length > 1000) {
       setSubmissionState('error');
-      setStatusMessage('Choose a rating and keep your message within 1000 characters.');
+      setStatusMessage('Keep your message within 1000 characters.');
       return;
     }
 
@@ -613,7 +622,7 @@ export default function FeedbackForm() {
                   name="rating"
                   value={value}
                   checked={rating === value}
-                  onChange={() => { setRating(value); setSubmissionState('idle'); setStatusMessage(''); }}
+                  onChange={() => { setRating(value); setRatingWarning(false); setSubmissionState('idle'); setStatusMessage(''); }}
                 />
                 <StarIcon filled={(hoveredRating || rating) >= value} />
                 <span className="sr-only">{value} out of 5</span>
@@ -660,9 +669,16 @@ export default function FeedbackForm() {
 
         <div className="form-foot">
           <div className="form-foot-actions">
-            <button className="button button-primary" type="submit" disabled={submissionState === 'submitting' || !message.trim() || !rating}>
-              {submissionState === 'submitting' ? 'Sending…' : 'Send feedback'} <b aria-hidden="true">↗</b>
-            </button>
+            <div className="form-submit-group">
+              <button className="button button-primary" type="submit" disabled={submissionState === 'submitting' || !message.trim()}>
+                {submissionState === 'submitting' ? 'Sending…' : 'Send feedback'} <b aria-hidden="true">↗</b>
+              </button>
+              {ratingWarning && (
+                <span className="feedback-rating-warning" role="alert" aria-live="polite">
+                  Please select a star rating before sending.
+                </span>
+              )}
+            </div>
           </div>
           <span>Every user review is deeply valuable to our developer team. We actively review submissions and work to implement community-proposed ideas and improvements.</span>
         </div>

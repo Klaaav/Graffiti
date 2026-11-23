@@ -80,7 +80,7 @@ function corsHeaders(request, env) {
   if (isTauriOrigin(origin) || origin === reqUrlOrigin || allowedOrigins(env).includes(origin)) {
     return {
       'Access-Control-Allow-Origin': origin,
-      'Access-Control-Allow-Methods': 'GET, POST, PATCH, OPTIONS',
+      'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Admin-Token, X-Visitor-Id',
       'Access-Control-Max-Age': '600',
       Vary: 'Origin',
@@ -681,6 +681,29 @@ async function updateAdminFeedback(request, env, id) {
   }
 }
 
+async function deleteAdminFeedback(request, env, id) {
+  const unauthorized = requireAdmin(request, env);
+  if (unauthorized) return unauthorized;
+
+  const feedbackId = Number(id);
+  if (!Number.isInteger(feedbackId) || feedbackId < 1) {
+    return jsonResponse({ error: 'Invalid feedback ID.' }, 400, request, env);
+  }
+
+  try {
+    // Delete associated votes first to maintain referential cleanliness
+    await env.DB.prepare('DELETE FROM feedback_votes WHERE feedback_id = ?').bind(feedbackId).run();
+    const result = await env.DB.prepare('DELETE FROM feedback WHERE id = ?').bind(feedbackId).run();
+    if (Number(result.meta.changes || 0) < 1) {
+      return jsonResponse({ error: 'Feedback entry not found.' }, 404, request, env);
+    }
+    return jsonResponse({ success: true, deletedId: feedbackId }, 200, request, env, { 'Cache-Control': 'no-store' });
+  } catch (error) {
+    console.error('[admin] Failed to delete feedback:', error instanceof Error ? error.message : 'unknown error');
+    return jsonResponse({ error: 'Unable to delete feedback.' }, 500, request, env);
+  }
+}
+
 async function adminMetrics(request, env) {
   const unauthorized = requireAdmin(request, env);
   if (unauthorized) return unauthorized;
@@ -764,8 +787,9 @@ export default {
 
     const adminFeedbackMatch = url.pathname.match(/^\/api\/admin\/feedback\/(\d+)$/);
     if (adminFeedbackMatch) {
-      if (request.method !== 'PATCH') return textResponse('Method not allowed.', 405, request, env, { Allow: 'PATCH, OPTIONS' });
-      return updateAdminFeedback(request, env, adminFeedbackMatch[1]);
+      if (request.method === 'PATCH') return updateAdminFeedback(request, env, adminFeedbackMatch[1]);
+      if (request.method === 'DELETE') return deleteAdminFeedback(request, env, adminFeedbackMatch[1]);
+      return textResponse('Method not allowed.', 405, request, env, { Allow: 'PATCH, DELETE, OPTIONS' });
     }
 
     if (env.ASSETS) return env.ASSETS.fetch(request);

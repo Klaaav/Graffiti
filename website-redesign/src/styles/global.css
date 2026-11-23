@@ -457,6 +457,9 @@ img, video { display: block; max-width: 100%; }
 .feedback-honeypot { position: absolute !important; left: -10000px; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
 .form-foot { display: flex; flex-direction: column; gap: 14px; }
 .form-foot-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.form-submit-group { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.feedback-rating-warning { margin: 0; color: var(--coral, #ef634d); font-family: var(--mono); font-size: 11px; line-height: 1.4; letter-spacing: .02em; animation: feedbackWarningFadeIn .18s ease-out; }
+@keyframes feedbackWarningFadeIn { from { opacity: 0; transform: translateY(-2px); } to { opacity: 1; transform: translateY(0); } }
 .form-foot > span { max-width: 440px; color: var(--muted); font-size: 10px; line-height: 1.5; }
 .feedback-modal-trigger { white-space: nowrap; border-color: var(--line); color: var(--gold-light); }
 .feedback-status { min-height: 1.5em; margin: 14px 0 0; color: var(--muted); font-size: 10px; line-height: 1.5; }

@@ -198,12 +198,30 @@ export default function AdminConsole() {
     setError('');
   };
 
+  const [deletingId, setDeletingId] = useState<number | null>(null);
+
   const updateEntry = async (id: number, patch: Partial<{ category: FeedbackCategory; hidden: boolean }>) => {
     try {
       await request(`/api/admin/feedback/${id}`, { method: 'PATCH', body: JSON.stringify(patch) });
       await loadData();
     } catch (updateError) {
       setError(updateError instanceof Error ? updateError.message : 'Unable to update feedback.');
+    }
+  };
+
+  const deleteEntry = async (id: number) => {
+    if (!window.confirm(`Are you sure you want to permanently delete feedback #${id}? This action cannot be undone.`)) {
+      return;
+    }
+    setDeletingId(id);
+    try {
+      await request(`/api/admin/feedback/${id}`, { method: 'DELETE' });
+      setEntries((prev) => prev.filter((entry) => entry.id !== id));
+      await loadData();
+    } catch (deleteError) {
+      setError(deleteError instanceof Error ? deleteError.message : 'Unable to delete feedback.');
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -232,6 +250,14 @@ export default function AdminConsole() {
         </label>
         <button className="admin-action-button" type="button" onClick={() => { void updateEntry(entry.id, { hidden: !entry.hidden }); }}>
           {entry.hidden ? 'Restore' : 'Hide'}
+        </button>
+        <button
+          className="admin-action-button admin-action-delete"
+          type="button"
+          disabled={deletingId === entry.id}
+          onClick={() => { void deleteEntry(entry.id); }}
+        >
+          {deletingId === entry.id ? 'Deleting…' : 'Delete'}
         </button>
       </div>
     </article>

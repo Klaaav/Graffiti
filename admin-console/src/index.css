@@ -135,6 +135,9 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .admin-feedback-actions label { display: flex; flex-direction: column; gap: 6px; color: var(--muted); font-family: var(--mono); font-size: 9px; letter-spacing: .1em; text-transform: uppercase; }
 .admin-feedback-actions select { min-height: 34px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 0; background: var(--void); color: var(--paper); font-family: var(--mono); font-size: 10px; }
 .admin-action-button { min-height: 34px; padding: 7px 10px; font-size: 9px; }
+.admin-action-delete { border-color: rgba(239, 99, 77, 0.4); color: var(--coral, #ef634d); }
+.admin-action-delete:hover, .admin-action-delete:focus-visible { border-color: #ef634d; background: rgba(239, 99, 77, 0.15); color: #ff927d; transform: translateY(-1px); }
+.admin-action-delete:disabled { opacity: .5; cursor: wait; transform: none; }
 .admin-unread-panel { position: sticky; top: 20px; align-self: start; }
 .admin-unread-count { display: grid; place-items: center; min-width: 38px; min-height: 38px; border: 1px solid var(--gold); color: var(--gold-light); font-family: var(--mono); font-size: 12px; }
 .admin-unread-panel .admin-feedback-entry { padding: 14px 0; border-bottom: 1px solid var(--line); background: transparent; }
