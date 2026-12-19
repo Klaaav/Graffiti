@@ -22,6 +22,7 @@ struct StatusSnapshot {
     std::string state;
     std::string tier;
     std::string activePlugin;
+    std::string pluginStatus;
     int fpsCap;
     float resolutionScale;
 };

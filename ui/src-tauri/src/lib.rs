@@ -1,5 +1,7 @@
 mod depth;
 mod ipc_client;
+mod model3d;
+mod process_control;
 mod renderer_ipc;
 
 use tauri::Manager;
@@ -35,13 +37,54 @@ fn acquire_single_instance() -> bool {
         return false;
     }
 
-    // Keep the named mutex alive for the lifetime of this process.
-    std::mem::forget(handle);
+    // The handle is deliberately never closed, so the named mutex lives as
+    // long as this process and Windows releases it when the process exits.
+    let _ = handle;
     true
 }
 
 #[cfg(not(windows))]
 fn acquire_single_instance() -> bool { true }
+
+/// Tells WebView2 whether the settings window is on screen. Hidden in the tray,
+/// the page is marked invisible (Chromium frees its compositor surfaces) and its
+/// memory target is set to Low (it trims caches, GPU ones included). Scripts
+/// keep running, so status polling and session logic are unaffected.
+fn set_webview_foreground(window: &tauri::WebviewWindow, foreground: bool) {
+    #[cfg(windows)]
+    {
+        let _ = window.with_webview(move |webview| unsafe {
+            use webview2_com::Microsoft::Web::WebView2::Win32::{
+                ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+            };
+            use windows_core::Interface;
+            let controller = webview.controller();
+            let _ = controller.SetIsVisible(foreground);
+            if let Ok(core) = controller.CoreWebView2() {
+                if let Ok(core19) = core.cast::<ICoreWebView2_19>() {
+                    let level = if foreground {
+                        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+                    } else {
+                        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+                    };
+                    let _ = core19.SetMemoryUsageTargetLevel(level);
+                }
+            }
+        });
+    }
+    #[cfg(not(windows))]
+    let _ = (window, foreground);
+}
+
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        set_webview_foreground(&window, true);
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
 
 #[cfg(windows)]
 fn boost_startup_priority() {
@@ -114,28 +157,32 @@ pub fn run() {
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "quit" => {
                         let app = app.clone();
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.hide();
+                        }
                         tauri::async_runtime::spawn(async move {
+                            // Quit means everything stops: ask the renderer to
+                            // exit cleanly, then make sure no Graffiti helper
+                            // (renderer, web wallpaper) outlives the app, even
+                            // one an earlier session started.
                             let _ = ipc_client::stop_web_wallpaper().await;
                             ipc_client::send_quit_command().await;
+                            let _ = tauri::async_runtime::spawn_blocking(|| {
+                                process_control::end_processes(
+                                    &process_control::helper_paths(),
+                                    std::time::Duration::from_secs(3),
+                                )
+                            })
+                            .await;
                             app.exit(0);
                         });
                     }
-                    "show" => {
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.unminimize();
-                            let _ = window.set_focus();
-                        }
-                    }
+                    "show" => show_main_window(app),
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
                     if let tauri::tray::TrayIconEvent::DoubleClick { .. } = event {
-                        if let Some(window) = tray.app_handle().get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.unminimize();
-                            let _ = window.set_focus();
-                        }
+                        show_main_window(tray.app_handle());
                     }
                 })
                 .build(app)?;
@@ -143,6 +190,10 @@ pub fn run() {
             if std::env::args().any(|arg| arg == "--autostart") {
                 #[cfg(windows)]
                 boost_startup_priority();
+                // Started hidden in the tray: keep the page's footprint low.
+                if let Some(window) = app.get_webview_window("main") {
+                    set_webview_foreground(&window, false);
+                }
             } else {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.show();
@@ -161,6 +212,9 @@ pub fn run() {
                 // the tray menu's explicit Quit action above.
                 api.prevent_close();
                 let _ = window.hide();
+                if let Some(webview) = window.app_handle().get_webview_window(window.label()) {
+                    set_webview_foreground(&webview, false);
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -188,6 +242,13 @@ pub fn run() {
             ipc_client::get_web_config,
             ipc_client::get_web_assets_dir,
             ipc_client::import_web_asset,
+            model3d::import_model,
+            model3d::import_model_background,
+            model3d::start_model_wallpaper,
+            model3d::stop_model_wallpaper,
+            model3d::save_model_scene,
+            model3d::set_model_setting,
+            model3d::get_model_scene,
             depth::generate_depth_map,
             is_autostart,
             file_exists,

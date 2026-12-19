@@ -48,6 +48,13 @@ static std::string g_lastLayerB = "";
 // Captured once on the first apply_wallpaper so we can restore it on exit or remove_effect.
 static std::string g_originalWallpaper = "";
 
+// A Model3D scene file travels through apply_wallpaper as layerA. It is not an
+// image: never write it to the Windows wallpaper registry value and never
+// replay it into an image effect.
+static bool IsSceneFile(const std::string& path) {
+    return path.size() > 5 && _stricmp(path.c_str() + path.size() - 5, ".json") == 0;
+}
+
 // Timer state
 auto     g_lastFrameTime = std::chrono::high_resolution_clock::now();
 uint64_t g_frameCount    = 0;
@@ -380,6 +387,10 @@ void Render(int fpsCap, bool advanceSimulation = true) {
 
     if (advanceSimulation && plugin->Update) plugin->Update(deltaTime);
     if (plugin->Render) plugin->Render();
+
+    // A plugin that is still loading asynchronously must not present an empty
+    // frame: the previous image (or the hidden window) stays as it is.
+    if (!g_pluginLoader.ActiveContentReady()) return;
 
     // When a software FPS cap is active, ShouldRenderFrame() already controls
     // timing. Using Present(1) here would add a SECOND ~16.67ms VBlank wait
@@ -839,6 +850,14 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPSTR /*lpC
         }
 
         int fpsCap = QualityManager::GetFpsCap();
+        // The auto-detected cap (30 on integrated GPUs) budgets effects that
+        // draw every frame. An on-demand plugin draws only while its content
+        // moves, so it follows the display's refresh rate (VSync) for smooth
+        // motion and costs nothing at rest. A cap the user chose still applies.
+        // A plugin with its own FPS setting (3D mode) uses it instead.
+        int pluginFps = 0;
+        if (g_pluginLoader.ActiveFpsCap(pluginFps)) fpsCap = pluginFps;
+        else if (!QualityManager::IsFpsCapUserSet() && g_pluginLoader.ActiveRendersOnDemand()) fpsCap = 0;
         const bool paused = PowerManager::IsPaused();
         bool shouldRender = PowerManager::ShouldRenderFrame(fpsCap);
         static bool wasPaused = false;
@@ -904,7 +923,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPSTR /*lpC
                 // the correct image shows after the effect is removed.
                 // SPIF_UPDATEINIFILE writes to the registry WITHOUT broadcasting
                 // WM_SETTINGCHANGE, so Explorer does NOT rebuild WorkerW.
-                if (!g_lastLayerA.empty()) {
+                if (!g_lastLayerA.empty() && !IsSceneFile(g_lastLayerA)) {
                     SystemParametersInfoA(
                         SPI_SETDESKWALLPAPER, 0, (void*)g_lastLayerA.c_str(),
                         SPIF_UPDATEINIFILE);
@@ -923,6 +942,14 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPSTR /*lpC
                     
                     if (newPlugin->Initialize) {
                         newPlugin->Initialize(&g_pluginContext);
+                    }
+                    // Image effects cannot use a 3D scene file; wait for the
+                    // UI's apply_wallpaper instead of presenting an empty frame.
+                    const bool newIsModel3D = g_pluginLoader.GetActivePluginName().find("Model3D") != std::string::npos;
+                    if (IsSceneFile(g_lastLayerA) && !newIsModel3D) {
+                        g_lastLayerA.clear();
+                        g_lastLayerB.clear();
+                        g_hasWallpaperLoaded = false;
                     }
                     if (newPlugin->OnWallpaperChanged && !g_lastLayerA.empty()) {
                         WallpaperLayers layers = { g_lastLayerA.c_str(), g_lastLayerB.c_str() };
@@ -1021,6 +1048,15 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPSTR /*lpC
             }
         }
 
+        // Lets an async-loading plugin finish its load while drawing is paused.
+        g_pluginLoader.ActivePoll();
+
+        // Plugins that know nothing changed (e.g. a settled 3D scene) let the
+        // flip-model swap chain keep showing the last frame at ~0% GPU.
+        if (shouldRender && !g_needsRepaint && !g_pluginLoader.ActiveWantsFrame()) {
+            shouldRender = false;
+        }
+
         if (shouldRender || (g_needsRepaint && g_hasWallpaperLoaded)) {
             g_needsRepaint = false;
             auto beforeRender = std::chrono::high_resolution_clock::now();
@@ -1062,7 +1098,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPSTR /*lpC
             stateEnum = std::max(0, std::min(stateEnum, 7));
             const char* states[] = {"VISIBLE_ACTIVE", "VISIBLE_IDLE_LOW_FPS", "IDLE_PAUSED", "HIDDEN_OCCLUDED", "HIDDEN_FULLSCREEN", "HIDDEN_BATTERY", "HIDDEN_SESSION_LOCKED", "HIDDEN_REMOTE_SESSION"};
             snap.state = states[stateEnum];
-            snap.fpsCap = QualityManager::GetFpsCap();
+            snap.fpsCap = fpsCap;   // effective cap (a plugin may override the global one)
             snap.resolutionScale = QualityManager::GetResolutionScale();
 
             int tierEnum = QualityManager::GetCurrentTier()->level;
@@ -1070,6 +1106,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPSTR /*lpC
             const char* tiers[] = {"LOW", "BALANCED", "HIGH"};
             snap.tier = tiers[tierEnum];
             snap.activePlugin = g_pluginLoader.GetActivePluginName();
+            snap.pluginStatus = g_pluginLoader.ActiveStatus();
             IPCServer::UpdateStatus(snap);
         }
     }

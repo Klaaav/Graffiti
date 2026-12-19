@@ -26,6 +26,7 @@ QualityTier QualityManager::GetTierSettings(QualityTierLevel level) {
 }
 
 static int s_fpsCap = 60;
+static bool s_fpsCapUserSet = false;
 static float s_resolutionScale = 1.0f;
 static uint64_t s_cachedVramMB = 0;
 static std::string s_cachedAdapterName;
@@ -40,6 +41,7 @@ void QualityManager::Initialize(uint64_t vramMB, const std::string& adapterName)
 void QualityManager::ApplyAutoDetected() {
     std::string lowerAdapter = s_cachedAdapterName;
     std::transform(lowerAdapter.begin(), lowerAdapter.end(), lowerAdapter.begin(), ::tolower);
+    s_fpsCapUserSet = false;
     bool isIntegrated = (lowerAdapter.find("intel") != std::string::npos) ||
                         (lowerAdapter.find("radeon graphics") != std::string::npos);
 
@@ -56,9 +58,11 @@ void QualityManager::ApplyAutoDetected() {
 
 void QualityManager::SetFpsCap(int fps) {
     s_fpsCap = fps;
+    s_fpsCapUserSet = true;
     std::cout << "[Quality] FPS cap set to " << fps << "\n";
 }
 int QualityManager::GetFpsCap() { return s_fpsCap; }
+bool QualityManager::IsFpsCapUserSet() { return s_fpsCapUserSet; }
 
 void QualityManager::SetResolutionScale(float scale) { s_resolutionScale = scale; }
 float QualityManager::GetResolutionScale() { return s_resolutionScale; }

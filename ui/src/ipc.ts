@@ -119,3 +119,43 @@ export async function isWebWallpaperReady(): Promise<boolean> {
 export async function importWebAsset(filePath: string): Promise<string> {
     return invoke("import_web_asset", { filePath });
 }
+
+// ---- Native 3D model wallpaper (Model3D renderer plugin) ----
+export interface ModelScene {
+    version?: number;
+    model: string;
+    background: { type: 'color' | 'image'; color: string; image: string };
+    transform: { x: number; y: number; scale: number; rotX: number; rotY: number; rotZ: number };
+    interaction: { yawRange: number; pitchRange: number; smoothing: number; invert: boolean };
+    lighting: { exposure: number; environment: number; keyLight: number };
+    /** 3D mode's own settings. fps 0 = follow the display; resolution 0.5..1 of native. */
+    performance: { fps: number; resolution: number };
+}
+
+export async function importModel(filePath: string): Promise<string> {
+    return invoke("import_model", { filePath });
+}
+
+export async function importModelBackground(filePath: string): Promise<string> {
+    return invoke("import_model_background", { filePath });
+}
+
+export async function startModelWallpaper(scene: ModelScene): Promise<string> {
+    return invoke("start_model_wallpaper", { scene });
+}
+
+export async function saveModelScene(scene: ModelScene): Promise<void> {
+    return invoke("save_model_scene", { scene });
+}
+
+export async function stopModelWallpaper(): Promise<void> {
+    return invoke("stop_model_wallpaper");
+}
+
+export async function setModelSetting(key: string, value: number): Promise<void> {
+    return invoke("set_model_setting", { key, value });
+}
+
+export async function getModelScene(): Promise<ModelScene | null> {
+    return invoke("get_model_scene");
+}

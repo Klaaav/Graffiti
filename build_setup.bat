@@ -31,9 +31,9 @@ echo.
 echo [3/4] Updating Graffiti distribution folder...
 cd /d "%ROOT%"
 if not exist "downloads" mkdir "downloads"
-copy /y "%ROOT%ui\src-tauri\target\release\bundle\nsis\Graffiti_1.0.0_x64-setup.exe" "%ROOT%downloads\Graffiti_1.0.0_x64-setup.exe" >nul
+copy /y "%ROOT%ui\src-tauri\target\release\bundle\nsis\Graffiti_2.0.0_x64-setup.exe" "%ROOT%downloads\Graffiti_2.0.0_x64-setup.exe" >nul
 if %errorlevel% equ 0 (
-    echo [OK] Copied latest setup to downloads\Graffiti_1.0.0_x64-setup.exe
+    echo [OK] Copied latest setup to downloads\Graffiti_2.0.0_x64-setup.exe
 )
 
 echo [4/4] Building the standalone admin installer...
@@ -47,11 +47,11 @@ echo ====================================================
 echo           Setup Files Created Successfully!
 echo ====================================================
 echo Graffiti NSIS Installer:
-echo   ui\src-tauri\target\release\bundle\nsis\Graffiti_1.0.0_x64-setup.exe
-echo   downloads\Graffiti_1.0.0_x64-setup.exe
+echo   ui\src-tauri\target\release\bundle\nsis\Graffiti_2.0.0_x64-setup.exe
+echo   downloads\Graffiti_2.0.0_x64-setup.exe
 echo.
 echo Graffiti MSI Package:
-echo   ui\src-tauri\target\release\bundle\msi\Graffiti_1.0.0_x64_en-US.msi
+echo   ui\src-tauri\target\release\bundle\msi\Graffiti_2.0.0_x64_en-US.msi
 echo.
 echo Standalone Admin NSIS Installer:
 echo   admin-console\src-tauri\target\release\bundle\nsis\GraffitiAdmin_1.0.0_x64-setup.exe

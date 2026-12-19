@@ -1,6 +1,15 @@
+import { useEffect, useState } from 'react';
+import { getVersion } from '@tauri-apps/api/app';
 import { Code, Globe, HeartHandshake, Cpu, ShieldCheck, Zap } from 'lucide-react';
 
 export default function About() {
+  // Read from the app (tauri.conf.json) so the label never drifts from the build.
+  const [version, setVersion] = useState('');
+  useEffect(() => {
+    let live = true;
+    getVersion().then(v => { if (live) setVersion(v); }).catch(() => {});
+    return () => { live = false; };
+  }, []);
   return (
     <div style={{ maxWidth: '480px', margin: '0 auto', paddingTop: '48px' }}>
       <div style={{ textAlign: 'center', marginBottom: '32px' }}>
@@ -23,7 +32,7 @@ export default function About() {
           fontSize: '0.7rem',
           letterSpacing: '0.04em',
         }}>
-          v1.0.0
+          {version ? `v${version}` : ''}
         </span>
       </div>
 

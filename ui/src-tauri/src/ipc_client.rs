@@ -86,7 +86,7 @@ fn ensure_renderer_running() -> Result<(), String> {
     Ok(())
 }
 
-async fn send_ipc_message(msg: &serde_json::Value) -> Result<String, String> {
+pub(crate) async fn send_ipc_message(msg: &serde_json::Value) -> Result<String, String> {
     let _send_guard = IPC_SEND_MUTEX.lock().await;
     crate::renderer_ipc::request(
         PIPE_NAME,
@@ -98,7 +98,7 @@ async fn send_ipc_message(msg: &serde_json::Value) -> Result<String, String> {
     .await
 }
 
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(work)
@@ -554,23 +554,28 @@ fn start_web_wallpaper_blocking(
     Ok(())
 }
 
+/// Ends a web wallpaper this app started, if one is running. Blocking.
+pub(crate) fn stop_web_wallpaper_process() {
+    let mut guard = WEB_WALLPAPER_PROCESS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(mut child) = guard.take() {
+        println!(
+            "[ipc_client.rs] Killing web_wallpaper.exe (PID {})",
+            child.id()
+        );
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    if let Ok(lock_path) = get_web_ready_path() {
+        let _ = fs::remove_file(lock_path);
+    }
+}
+
 #[command]
 pub async fn stop_web_wallpaper() -> Result<(), String> {
     blocking(move || {
-        let mut guard = WEB_WALLPAPER_PROCESS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if let Some(mut child) = guard.take() {
-            println!(
-                "[ipc_client.rs] Killing web_wallpaper.exe (PID {})",
-                child.id()
-            );
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        if let Ok(lock_path) = get_web_ready_path() {
-            let _ = fs::remove_file(lock_path);
-        }
+        stop_web_wallpaper_process();
         Ok(())
     })
     .await

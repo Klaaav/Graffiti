@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(GraffitiRenderer VERSION 1.0.0 LANGUAGES CXX)
+project(GraffitiRenderer VERSION 2.0.0 LANGUAGES CXX)
 
 include(CTest)
 
@@ -248,5 +248,50 @@ foreach(SHADER ${BO_SHADERS})
         TARGET BrickOutline POST_BUILD
         COMMAND fxc.exe /T ${PROFILE} /E main /Fo "$<TARGET_FILE_DIR:BrickOutline>/${SHADER_NAME}.cso" "${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/brick_outline/Shaders/${SHADER}"
         COMMENT "Compiling BrickOutline ${SHADER}"
+    )
+endforeach()
+
+# Model3D Plugin (interactive glTF model wallpaper)
+add_library(Model3D SHARED
+    src/plugins/model3d/Model3DPlugin.cpp
+    src/plugins/model3d/GltfLoader.cpp
+    src/plugins/model3d/ImageDecode.cpp
+    src/plugins/model3d/SceneConfig.cpp
+)
+target_link_libraries(Model3D PRIVATE d3d11 dxgi windowscodecs ole32)
+target_compile_definitions(Model3D PRIVATE WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+if(MSVC)
+    target_compile_options(Model3D PRIVATE /W4 /permissive- /guard:cf /sdl /Zi)
+    target_link_options(Model3D PRIVATE /GUARD:CF /DYNAMICBASE /NXCOMPAT /DEBUG /OPT:REF /OPT:ICF)
+endif()
+set_target_properties(Model3D PROPERTIES
+    PREFIX ""
+    # Symbols stay out of plugins/ so the installer does not bundle them.
+    PDB_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/pdb"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/Release/plugins"
+    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/Release/plugins"
+    RUNTIME_OUTPUT_DIRECTORY_DEBUG "${CMAKE_BINARY_DIR}/Debug/plugins"
+)
+
+set(M3D_SHADERS
+    M3D_ModelVS.hlsl
+    M3D_ModelPS.hlsl
+    M3D_FullscreenVS.hlsl
+    M3D_BackgroundPS.hlsl
+    M3D_CompositePS.hlsl
+)
+
+foreach(SHADER ${M3D_SHADERS})
+    if (${SHADER} MATCHES ".*VS.*")
+        set(PROFILE "vs_5_0")
+    else()
+        set(PROFILE "ps_5_0")
+    endif()
+
+    get_filename_component(SHADER_NAME ${SHADER} NAME_WE)
+    add_custom_command(
+        TARGET Model3D POST_BUILD
+        COMMAND fxc.exe /nologo /O3 /T ${PROFILE} /E main /Fo "$<TARGET_FILE_DIR:Model3D>/${SHADER_NAME}.cso" "${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/model3d/Shaders/${SHADER}"
+        COMMENT "Compiling Model3D ${SHADER}"
     )
 endforeach()

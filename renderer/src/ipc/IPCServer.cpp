@@ -13,7 +13,7 @@ std::atomic<bool> IPCServer::s_running{false};
 std::mutex IPCServer::s_cmdMutex;
 std::vector<IPCMessage> IPCServer::s_cmdQueue;
 std::mutex IPCServer::s_statusMutex;
-StatusSnapshot IPCServer::s_status = {0, 0, 0, 0, 0, "UNKNOWN", "UNKNOWN", "none", 60, 1.0f};
+StatusSnapshot IPCServer::s_status = {0, 0, 0, 0, 0, "UNKNOWN", "UNKNOWN", "none", "", 60, 1.0f};
 static std::chrono::steady_clock::time_point s_lastMessageTime =
     std::chrono::steady_clock::now();
 
@@ -138,6 +138,7 @@ void IPCServer::ProcessClient(HANDLE hPipe) {
           resp["state"] = snap.state;
           resp["tier"] = snap.tier;
           resp["activePlugin"] = snap.activePlugin;
+          resp["pluginStatus"] = snap.pluginStatus;
           resp["fpsCap"] = snap.fpsCap;
           resp["resolutionScale"] = snap.resolutionScale;
 

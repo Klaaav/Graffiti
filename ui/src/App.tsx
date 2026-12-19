@@ -1,10 +1,11 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { load } from '@tauri-apps/plugin-store';
 import { enable as enableAuto, disable as disableAuto, isEnabled as isAutoEnabled } from '@tauri-apps/plugin-autostart';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { Settings as SettingsIcon } from 'lucide-react';
-import PreviewCanvas from './pages/PreviewCanvas';
+// Loaded on first open so three.js stays out of the startup bundle.
+const ModelWallpaperModal = lazy(() => import('./model3d/ModelWallpaperModal'));
 import './index.css';
 
 import {
@@ -13,12 +14,9 @@ import {
   setResolutionScale,
   setQualityAuto,
   importWallpaper,
-  importWebAsset,
-  startWebWallpaper,
-  stopWebWallpaper,
-  isWebWallpaperReady,
-  getWebConfig,
-  getWebAssetsDir,
+  getModelScene,
+  startModelWallpaper,
+  stopModelWallpaper,
   generateDepthMap,
   getStatus,
   getAdapters,
@@ -371,17 +369,10 @@ export default function App() {
   const [pickerWallpapers, setPickerWallpapers] = useState<string[]>([]);
   const [pickerTarget, setPickerTarget] = useState<{ effect: string; imageKey: string } | null>(null);
 
-  // ─── 3D Web Wallpaper ───────────────────────
-  const [webModelPath, setWebModelPath] = useState<string | null>(null);
-  const [webStatus, setWebStatus] = useState<string>('Standby');
-  const [webBgType, setWebBgType] = useState<'color' | 'image'>('color');
-  const [webBgColor, setWebBgColor] = useState<string>('#b6beb7');
-  const [webBgImage, setWebBgImage] = useState<string | null>(null);
-  const [webZoom, setWebZoom] = useState<number>(1.0);
-  const [webHOff, setWebHOff] = useState<number>(0.0);
-  const [webVOff, setWebVOff] = useState<number>(0.0);
-  const [webSens, setWebSens] = useState<number>(0.2);
-  const [isActivatingWeb, setIsActivatingWeb] = useState(false);
+  // ─── 3D Model Wallpaper (native Model3D plugin) ───
+  const [modelName, setModelName] = useState<string | null>(null);
+  const [modelStatus, setModelStatus] = useState<string>('Standby');
+  const [modelActive, setModelActive] = useState(false);
 
   // ─── App Settings ───────────────────────────
   const [appSettings, setAppSettings] = useState<AppSettings>(defaultSettings);
@@ -487,25 +478,11 @@ export default function App() {
   }, [sidePopupOpen]);
 
   // ─── Refs ───────────────────────────────────
-  const glbFileInputRef = useRef<HTMLInputElement | null>(null);
-  const bgImageFileInputRef = useRef<HTMLInputElement | null>(null);
   const debounceTimer = useRef<number | null>(null);
   const depthGenerationPromisesRef = useRef<Record<string, Promise<string>>>({});
 
   const getDepthMapPath = (imagePath: string): string =>
     imagePath.replace(/\.[^/.]+$/, '') + '_depth.png';
-
-  const joinWindowsPath = (directory: string, fileName: string): string =>
-    `${directory.replace(/[\\/]+$/, '')}\\${fileName}`;
-
-  const waitForWebWallpaperReady = async (timeoutMs = 30000): Promise<void> => {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      if (await isWebWallpaperReady()) return;
-      await new Promise<void>((resolve) => window.setTimeout(resolve, 250));
-    }
-    throw new Error(`The Web wallpaper did not finish attaching within ${timeoutMs / 1000} seconds.`);
-  };
 
   const retryStartupCommand = async <T,>(label: string, operation: () => Promise<T>, attempts = 5): Promise<T> => {
     let lastError: unknown;
@@ -785,47 +762,18 @@ export default function App() {
         if (!canRestoreDesktop()) return;
         if (session) {
           try {
-            if (session.effect === 'web-wallpaper') {
-              const config = await getWebConfig();
-              const assetsDir = await getWebAssetsDir();
-              const modelName = typeof config?.model === 'string' ? config.model : '';
-              if (!modelName) throw new Error('Saved Web wallpaper model is missing.');
-
-              const modelPath = joinWindowsPath(assetsDir, modelName);
-              if (!(await fileExists(modelPath))) {
-                throw new Error(`Saved Web wallpaper model is missing: ${modelPath}`);
-              }
-
-              const backgroundName = typeof config?.backgroundImage === 'string' ? config.backgroundImage : '';
-              const backgroundPath = backgroundName ? joinWindowsPath(assetsDir, backgroundName) : undefined;
-              if (config?.backgroundType === 'image' && backgroundPath && !(await fileExists(backgroundPath))) {
-                throw new Error(`Saved Web wallpaper background is missing: ${backgroundPath}`);
-              }
+            if (session.effect === 'model3d') {
+              const scene = await getModelScene();
+              if (!scene || !scene.model) throw new Error('Saved 3D model scene is missing.');
               if (!canRestoreDesktop()) return;
-              await startWebWallpaper(
-                modelPath,
-                config?.backgroundType === 'image' ? 'image' : 'color',
-                typeof config?.backgroundColor === 'string' ? config.backgroundColor : '#000000',
-                backgroundPath,
-                Number(config?.rotationFactor ?? 0.2),
-                Number(config?.zoomFactor ?? 1.0),
-                Number(config?.offsetX ?? 0.0),
-                Number(config?.offsetY ?? 0.0),
-                Boolean(config?.enableVerticalRotation ?? true),
-                Number(config?.initialRotationX ?? 0.0),
-                Number(config?.initialRotationY ?? 0.0),
-              );
-              await waitForWebWallpaperReady();
+              await startModelWallpaper(scene);
               if (!canRestoreDesktop()) return;
-              setWebModelPath(modelPath);
-              setWebBgType(config?.backgroundType === 'image' ? 'image' : 'color');
-              setWebBgColor(typeof config?.backgroundColor === 'string' ? config.backgroundColor : '#000000');
-              setWebBgImage(backgroundPath || null);
-              setWebSens(Number(config?.rotationFactor ?? 0.2));
-              setWebZoom(Number(config?.zoomFactor ?? 1.0));
-              setWebHOff(Number(config?.offsetX ?? 0.0));
-              setWebVOff(Number(config?.offsetY ?? 0.0));
-              setWebStatus('Running on Desktop');
+              setModelName(scene.model.split(/[\\/]/).pop() || null);
+              setModelActive(true);
+            } else if (session.effect === 'web-wallpaper') {
+              // The WebView2 wallpaper was replaced by the native 3D renderer.
+              // Do not relaunch it; the user can set the model again.
+              await saveActiveSession(null);
             } else if (session.isGalleryCollage || session.effect === 'none') {
               await removeEffect();
               if (!canRestoreDesktop()) return;
@@ -917,6 +865,17 @@ export default function App() {
         const status = await getStatus();
         if (!cancelled && desktopOperationRef.current === desktopOperation && status) {
           if (status.fps !== undefined) setLiveFps(status.fps);
+          const isModel3D = typeof status.activePlugin === 'string' && /model3d/i.test(status.activePlugin);
+          setModelActive(isModel3D);
+          if (isModel3D) {
+            const ps = typeof status.pluginStatus === 'string' ? status.pluginStatus : '';
+            setModelStatus(ps.startsWith('ready') ? 'Running on desktop'
+              : ps.startsWith('loading') ? 'Loading model…'
+              : ps.startsWith('error') ? 'Error: ' + ps.replace(/^error:\s*/, '')
+              : 'Starting…');
+          } else {
+            setModelStatus('Standby');
+          }
           if (status.activePlugin) {
             let uiName = status.activePlugin
               .replace('.dll', '')
@@ -1506,73 +1465,42 @@ export default function App() {
   };
 
   // ═══════════════════════════════════════════════════════════════
-  // 8. 3D WEB WALLPAPER HANDLERS
+  // 8. 3D MODEL WALLPAPER HANDLERS
   // ═══════════════════════════════════════════════════════════════
-  const handleImportGlb = async () => {
-    try {
-      const selected = await open({
-        filters: [{ name: '3D Models', extensions: ['glb', 'gltf'] }],
-        multiple: false,
-      });
-      if (typeof selected === 'string') {
-        const imported = await importWebAsset(selected);
-        setWebModelPath(imported);
-        return;
-      }
-    } catch (err) {
-      console.warn('Tauri dialog not available:', err);
-    }
-    if (glbFileInputRef.current) glbFileInputRef.current.click();
-  };
+  useEffect(() => {
+    getModelScene()
+      .then(scene => { if (scene?.model) setModelName(scene.model.split(/[\\/]/).pop() || null); })
+      .catch(() => {});
+  }, []);
 
-  const handleImportBgImage = async () => {
-    try {
-      const selected = await open({
-        filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
-        multiple: false,
-      });
-      if (typeof selected === 'string') {
-        const imported = await importWebAsset(selected);
-        setWebBgImage(imported);
-        return;
-      }
-    } catch (err) {
-      console.warn('Tauri dialog not available:', err);
-    }
-    if (bgImageFileInputRef.current) bgImageFileInputRef.current.click();
-  };
-
-  const handleActivate3D = async () => {
-    if (!webModelPath) { alert('Please select a 3D .glb model first.'); return; }
-    if (isActivatingWeb) return;
-
+  const handleModelActivated = async (scenePath: string, scene: { model: string }) => {
     desktopOperationRef.current++;
-    setIsActivatingWeb(true);
-    setWebStatus('Preparing desktop surface…');
+    setModelName(scene.model.split(/[\\/]/).pop() || null);
+    setModelActive(true);
+    setModelStatus('Running on desktop');
+    setActiveEffect(null);
     try {
-      await startWebWallpaper(webModelPath, webBgType, webBgColor, webBgImage || undefined, webSens, webZoom, webHOff, webVOff, true, 0, 0);
-
-      setWebStatus('Waiting for Web wallpaper to attach…');
-      await waitForWebWallpaperReady();
-
-      setWebStatus('Running on Desktop');
-      await saveActiveSession({ effect: 'web-wallpaper', layerA: '', layerB: '' });
-      setOpenModal(null);
+      await saveActiveSession({ effect: 'model3d', layerA: scenePath, layerB: '' });
     } catch (err) {
-      console.error('Failed to start 3D wallpaper:', err);
-      setWebStatus('Activation failed');
-      alert('Failed to start 3D wallpaper: ' + (err instanceof Error ? err.message : err));
-    } finally {
-      setIsActivatingWeb(false);
+      console.error('Failed to save 3D session:', err);
+    }
+  };
+
+  const handleModelStopped = async () => {
+    desktopOperationRef.current++;
+    setModelActive(false);
+    setModelStatus('Standby');
+    try {
+      await saveActiveSession(null);
+    } catch (err) {
+      console.error('Failed to clear 3D session:', err);
     }
   };
 
   const handleStop3D = async () => {
-    desktopOperationRef.current++;
     try {
-      await stopWebWallpaper();
-      setWebStatus('Standby');
-      await saveActiveSession(null);
+      await stopModelWallpaper();
+      await handleModelStopped();
     } catch (err) {
       console.error('Failed to stop 3D wallpaper:', err);
     }
@@ -2673,26 +2601,26 @@ export default function App() {
         <section className="bento-card card-web">
           <div className="web-header-row">
             <div>
-              <h2 className="card-title">Web wallpaper</h2>
-              <p className="card-subtitle">Interactive 3D GLB scenes & cursor camera</p>
+              <h2 className="card-title">3D model wallpaper</h2>
+              <p className="card-subtitle">A .glb model that turns to follow your cursor</p>
             </div>
             <button className="btn-dark-pill" onClick={() => setOpenModal('modal-web')}>Set Model</button>
           </div>
           <div className="web-bars-stack">
             <div className="roadmap-bar muted">
               <span>Active Model</span>
-              <span>{webModelPath ? webModelPath.split('\\').pop() : 'None Loaded (.glb)'}</span>
+              <span>{modelName ?? 'None loaded (.glb)'}</span>
             </div>
             <div className="roadmap-bar highlight-bar">
               <span>3D Engine State</span>
-              <span>{webStatus}</span>
+              <span>{modelStatus}</span>
             </div>
           </div>
           <div className="web-actions-row">
             <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', fontWeight: 500 }}>
-              Hardware-accelerated WebGL viewport
+              Native GPU renderer, idles when the cursor rests
             </span>
-            <button className="btn-outline-pill" onClick={handleStop3D}>Stop 3D Wallpaper</button>
+            <button className="btn-outline-pill" onClick={handleStop3D} disabled={!modelActive}>Stop 3D Wallpaper</button>
           </div>
         </section>
 
@@ -3263,103 +3191,16 @@ export default function App() {
         </div>
       )}
 
-      {/* ═══════════════ MODAL: WEB WALLPAPER ═══════════════ */}
+      {/* ═══════════════ MODAL: 3D MODEL WALLPAPER ═══════════════ */}
       {openModal === 'modal-web' && (
-        <div className="modal-backdrop" onMouseDown={closeModalFromBackdrop}>
-          <div className="popup-window large" style={{ maxWidth: '1040px', position: 'relative' }} aria-busy={isActivatingWeb}>
-            <div className="popup-top-bar">
-              <h2>Set 3D Web Wallpaper Model</h2>
-              <button className="close-circle-x" onClick={() => setOpenModal(null)} disabled={isActivatingWeb}>✕</button>
-            </div>
-            <input type="file" ref={glbFileInputRef} accept=".glb,.gltf" style={{ display: 'none' }}
-              onChange={(e) => { if (e.target.files?.[0]) setWebModelPath(URL.createObjectURL(e.target.files[0])); }} />
-            <input type="file" ref={bgImageFileInputRef} accept="image/*" style={{ display: 'none' }}
-              onChange={(e) => { if (e.target.files?.[0]) setWebBgImage(URL.createObjectURL(e.target.files[0])); }} />
-
-            <div className="canvas-workspace-grid" style={{ gridTemplateColumns: '320px 1fr', gap: '24px', alignItems: 'stretch' }}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', overflowY: 'auto', paddingRight: '4px' }}>
-                <button className="pill-select-btn" onClick={handleImportGlb}>
-                  <span style={{ fontWeight: 700 }}>{webModelPath ? webModelPath.split(/[\/\\]/).pop() : 'Import .GLB Model…'}</span>
-                  <span className="caret">Browse</span>
-                </button>
-
-                <div className="sidebar-box">
-                  <h4>Background Type</h4>
-                  <div className="control-row-split">
-                    <button type="button" className={`pill-select-btn ${webBgType === 'color' ? 'active' : ''}`} onClick={() => setWebBgType('color')}>Solid</button>
-                    <button type="button" className={`pill-select-btn ${webBgType === 'image' ? 'active' : ''}`} onClick={() => setWebBgType('image')}>Image</button>
-                  </div>
-
-                  {webBgType === 'color' ? (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '6px' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                        <input type="color" value={webBgColor} onChange={(e) => setWebBgColor(e.target.value)}
-                          style={{ width: '42px', height: '36px', border: '1px solid var(--border-soft)', borderRadius: '10px', cursor: 'pointer', background: 'transparent', padding: 0 }} />
-                        <span style={{ fontFamily: 'monospace', fontSize: '0.86rem', fontWeight: 600, color: 'var(--text-dark)' }}>{webBgColor}</span>
-                      </div>
-                      <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                        <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Presets:</span>
-                        {['#111311', '#1a1a2e', '#b6beb7', '#f4f6f4', '#dfff4f'].map((preset) => (
-                          <button key={preset} type="button" onClick={() => setWebBgColor(preset)}
-                            style={{ width: '20px', height: '20px', borderRadius: '50%', background: preset, border: webBgColor === preset ? '2px solid var(--text-dark)' : '1px solid var(--border-soft)', cursor: 'pointer' }}
-                            title={preset} />
-                        ))}
-                      </div>
-                    </div>
-                  ) : (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '6px' }}>
-                      <button type="button" className="pill-select-btn" onClick={handleImportBgImage}>
-                        <span>{webBgImage ? webBgImage.split(/[\/\\]/).pop() : 'Browse Background Image…'}</span>
-                        <span className="caret">Browse</span>
-                      </button>
-                      {webBgImage && (
-                        <button type="button" className="btn-outline-pill" style={{ padding: '4px 10px', fontSize: '0.72rem', alignSelf: 'flex-start' }}
-                          onClick={() => setWebBgImage(null)}>Clear Image</button>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                <div className="sidebar-box">
-                  <h4>Camera & Transform Sliders</h4>
-                  <div className="slider-group"><div className="slider-label-row"><span>Zoom</span><span>{webZoom.toFixed(1)}x</span></div>
-                    <input type="range" min="0.2" max="3" step="0.1" value={webZoom} onChange={e => setWebZoom(parseFloat(e.target.value))} /></div>
-                  <div className="slider-group"><div className="slider-label-row"><span>Horizontal Offset</span><span>{webHOff.toFixed(1)}</span></div>
-                    <input type="range" min="-2" max="2" step="0.1" value={webHOff} onChange={e => setWebHOff(parseFloat(e.target.value))} /></div>
-                  <div className="slider-group"><div className="slider-label-row"><span>Vertical Offset</span><span>{webVOff.toFixed(1)}</span></div>
-                    <input type="range" min="-2" max="2" step="0.1" value={webVOff} onChange={e => setWebVOff(parseFloat(e.target.value))} /></div>
-                  <div className="slider-group"><div className="slider-label-row"><span>Cursor Sensitivity</span><span>{webSens.toFixed(2)}x</span></div>
-                    <input type="range" min="0.05" max="1" step="0.05" value={webSens} onChange={e => setWebSens(parseFloat(e.target.value))} /></div>
-                </div>
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', height: '100%', gap: '14px', minHeight: '440px' }}>
-                <div style={{ flex: 1, minHeight: '380px', position: 'relative', borderRadius: '22px', overflow: 'hidden' }}>
-                  <PreviewCanvas modelPath={webModelPath} bgType={webBgType} bgColor={webBgColor} bgImage={webBgImage}
-                    zoomFactor={webZoom} offsetX={webHOff} offsetY={webVOff} rotationFactor={webSens}
-                    enableVerticalRotation={true}
-                    style={{ width: '100%', height: '100%', minHeight: '380px', borderRadius: '22px' }} />
-                </div>
-                <button className="btn-dark-pill"
-                   style={{ background: 'var(--highlight)', color: 'var(--text-dark)', width: '100%', padding: '14px', fontSize: '0.92rem' }}
-                   onClick={handleActivate3D}
-                   disabled={isActivatingWeb}
-                 >{isActivatingWeb ? 'Applying Web Wallpaper…' : 'Activate 3D Wallpaper'}</button>
-              </div>
-            </div>
-
-            {isActivatingWeb && (
-              <div className="web-activation-overlay" role="status" aria-live="polite">
-                <div className="web-activation-panel">
-                  <div className="web-activation-spinner" aria-hidden="true" />
-                  <div className="web-activation-title">Applying to your desktop</div>
-                  <div className="web-activation-message">{webStatus}</div>
-                  <p>Keep Graffiti open while the desktop surface initializes. Please do not close or minimize this window.</p>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
+        <Suspense fallback={<div className="modal-backdrop" />}>
+          <ModelWallpaperModal
+            active={modelActive}
+            onClose={() => setOpenModal(null)}
+            onActivated={handleModelActivated}
+            onStopped={handleModelStopped}
+          />
+        </Suspense>
       )}
 
       {/* ═══════════════ MODAL: THEME ═══════════════ */}
