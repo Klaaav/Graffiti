@@ -106,7 +106,7 @@ export interface AppSettings {
 }
 
 export const defaultSettings: AppSettings = {
-    idleTimeout: 60, // 60 seconds
+    idleTimeout: 0, // idle pause was removed in 2.5: the wallpaper keeps running
     pauseHidden: true,
     pauseFullscreen: true,
     pauseBattery: false,
@@ -117,7 +117,6 @@ export const defaultSettings: AppSettings = {
 export async function loadSettings(): Promise<AppSettings> {
     await waitForStoreWrites();
     const store = await getStore();
-    const idleTimeout = await store.get<number>('idleTimeout');
     const pauseHidden = await store.get<boolean>('pauseHidden');
     const pauseFullscreen = await store.get<boolean>('pauseFullscreen');
     const pauseBattery = await store.get<boolean>('pauseBattery');
@@ -125,7 +124,7 @@ export async function loadSettings(): Promise<AppSettings> {
     const preferredGPU = await store.get<string>('preferredGPU');
 
     return {
-        idleTimeout: idleTimeout ?? defaultSettings.idleTimeout,
+        idleTimeout: 0, // stored value ignored: idle pause was removed in 2.5
         pauseHidden: pauseHidden ?? defaultSettings.pauseHidden,
         pauseFullscreen: pauseFullscreen ?? defaultSettings.pauseFullscreen,
         pauseBattery: pauseBattery ?? defaultSettings.pauseBattery,
@@ -252,7 +251,7 @@ export async function loadStartupState() {
     effectSettingsCachePromise = Promise.resolve(effects);
     return {
         settings: {
-            idleTimeout: values.idleTimeout ?? defaultSettings.idleTimeout,
+            idleTimeout: 0, // idle pause was removed in 2.5
             pauseHidden: values.pauseHidden ?? defaultSettings.pauseHidden,
             pauseFullscreen: values.pauseFullscreen ?? defaultSettings.pauseFullscreen,
             pauseBattery: values.pauseBattery ?? defaultSettings.pauseBattery,

@@ -1,13 +1,21 @@
-import { useState, useEffect, useRef, lazy, Suspense } from 'react';
+import { useState, useEffect, useRef, useCallback, useLayoutEffect, lazy, Suspense } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { load } from '@tauri-apps/plugin-store';
 import { enable as enableAuto, disable as disableAuto, isEnabled as isAutoEnabled } from '@tauri-apps/plugin-autostart';
 import { convertFileSrc } from '@tauri-apps/api/core';
-import { Settings as SettingsIcon } from 'lucide-react';
-// Loaded on first open so three.js stays out of the startup bundle.
-const ModelWallpaperModal = lazy(() => import('./model3d/ModelWallpaperModal'));
-const LiveWallpaperModal = lazy(() => import('./live/LiveWallpaperModal'));
-import './index.css';
+import { getVersion } from '@tauri-apps/api/app';
+import { revealItemInDir } from '@tauri-apps/plugin-opener';
+import './shell/shell.css';
+import { Expandable, closeDrawer, isDrawerOpen } from './shell/Expandable';
+import { Icon, Scroll, Seg, Slider, ToggleRow, fmtNum } from './shell/controls';
+import { Dock, type DesktopStatus, type ThemeHandle } from './shell/Dock';
+import { SettingsSheet } from './shell/SettingsSheet';
+import { Tour } from './shell/Tour';
+import EffectPreview from './shell/EffectPreview';
+import LiveCard from './shell/LiveCard';
+import { applyTheme } from './shell/theme';
+// Loaded on demand so three.js stays out of the startup bundle.
+const ModelCard = lazy(() => import('./shell/ModelCard'));
 
 import {
   setSetting,
@@ -217,21 +225,6 @@ const hexToRgb = (hex: string): [number, number, number] | null => {
   ];
 };
 
-const getReadableTextColor = (background: string): string => {
-  const rgb = hexToRgb(background);
-  if (!rgb) return '#151815';
-  const luminance = rgb.map((channel) => {
-    const normalized = channel / 255;
-    return normalized <= 0.03928 ? normalized / 12.92 : Math.pow((normalized + 0.055) / 1.055, 2.4);
-  }).reduce((sum, channel, index) => sum + channel * [0.2126, 0.7152, 0.0722][index], 0);
-  const contrast = (foreground: number) => {
-    const lighter = Math.max(luminance, foreground);
-    const darker = Math.min(luminance, foreground);
-    return (lighter + 0.05) / (darker + 0.05);
-  };
-  return contrast(0.0) >= contrast(1.0) ? '#151815' : '#f5f4ed';
-};
-
 const resolveShapeColor = (shape: Shape, accentColor: string): string => {
   const storedColor = shape.color?.trim();
   if (!storedColor) return accentColor;
@@ -323,6 +316,8 @@ function getPolygonBounds(vs: [number, number][]) {
   return { minX, maxX, minY, maxY };
 }
 
+const noop = () => {};
+
 export default function App() {
   // ─── Splash ─────────────────────────────────
   const [showSplash, setShowSplash] = useState(true);
@@ -366,11 +361,9 @@ export default function App() {
   const desktopOperationRef = useRef(0);
 
   // ─── Side Popup ─────────────────────────────
-  const [sidePopupOpen, setSidePopupOpen] = useState(false);
-  const [sidePopupView, setSidePopupView] = useState<'effects' | 'sliders'>('effects');
 
   // ─── Modals ─────────────────────────────────
-  const [openModal, setOpenModal] = useState<string | null>(null);
+  const [collageName, setCollageName] = useState<string | null>(null);
 
   // ─── Wallpaper Picker ───────────────────────
   const [showWallpaperPicker, setShowWallpaperPicker] = useState(false);
@@ -396,21 +389,7 @@ export default function App() {
   const [highlightColor, setHighlightColor] = useState('#dfff4f');
   const [secondaryColor, setSecondaryColor] = useState('#f4f6f4');
 
-  useEffect(() => {
-    const root = document.documentElement;
-    const highlightInk = getReadableTextColor(highlightColor);
-    const secondaryInk = getReadableTextColor(secondaryColor);
-    // Keep muted copy in the same readable ink family as primary copy. A
-    // blended pastel looked attractive on the default palette but became
-    // unreadable when a user chose a saturated/dark theme surface.
-    const secondaryMuted = secondaryInk;
-    root.style.setProperty('--highlight-ink', highlightInk);
-    root.style.setProperty('--highlight-muted', highlightInk);
-    root.style.setProperty('--secondary-ink', secondaryInk);
-    root.style.setProperty('--secondary-muted', secondaryMuted);
-    root.style.setProperty('--ink', secondaryInk);
-    root.style.setProperty('--muted', secondaryMuted);
-  }, [highlightColor, secondaryColor]);
+  useEffect(() => { applyTheme(highlightColor, secondaryColor); }, [highlightColor, secondaryColor]);
 
   // ─── Gallery / Canvas Studio ───────────────────────
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -472,22 +451,6 @@ export default function App() {
     initialVertices?: [number, number][];
   } | null>(null);
 
-  useEffect(() => {
-    if (!sidePopupOpen) return;
-    const closeOnOutsidePointer = (event: PointerEvent) => {
-      const target = event.target;
-      if (!(target instanceof Element)) return;
-      if (
-        !target.closest('.effects-side-popup') &&
-        !target.closest('#btn-choose-effect') &&
-        !target.closest('#btn-open-sliders')
-      ) {
-        setSidePopupOpen(false);
-      }
-    };
-    document.addEventListener('pointerdown', closeOnOutsidePointer);
-    return () => document.removeEventListener('pointerdown', closeOnOutsidePointer);
-  }, [sidePopupOpen]);
 
   // ─── Refs ───────────────────────────────────
   const debounceTimer = useRef<number | null>(null);
@@ -818,6 +781,8 @@ export default function App() {
               if (!canRestoreDesktop()) return;
               if (session.layerA && await fileExists(session.layerA)) {
                 await applyWallpaper(session.layerA, '');
+                const fn = getPathFileName(session.layerA);
+                if (isCurrent()) setCollageName(fn.toLowerCase() === 'active-collage.png' ? 'Last applied canvas' : fn.replace(/\.[^/.]+$/, ''));
               }
               setActiveEffect(null);
             } else {
@@ -980,7 +945,7 @@ export default function App() {
   // Keyboard Shortcuts for Undo/Redo inside Canvas Studio
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (openModal !== 'modal-canvas') return;
+      if (navRef.current !== 3 || (e.target as HTMLElement | null)?.closest?.('input, select, textarea')) return;
       if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         handleUndo();
@@ -991,13 +956,13 @@ export default function App() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [openModal]);
+  }, []);
 
   // ═══════════════════════════════════════════════════════════════
   // 3. CANVAS DRAW (when canvas modal is open)
   // ═══════════════════════════════════════════════════════════════
   useEffect(() => {
-    if (openModal !== 'modal-canvas' || !canvasRef.current) return;
+    if (!canvasRef.current) return;
     const canvas = canvasRef.current;
     const container = canvasContainerRef.current;
     if (!canvas || !container) return;
@@ -1008,8 +973,8 @@ export default function App() {
     const rect = container.getBoundingClientRect();
     const targetAspect = resolveProjectAspectRatio(project.aspectRatio);
 
-    const padX = 48;
-    const padY = 48;
+    const padX = 0;
+    const padY = 0;
     let availW = Math.max(100, rect.width - padX);
     let availH = Math.max(100, rect.height - padY);
 
@@ -1230,10 +1195,10 @@ export default function App() {
       ctx.font = '600 13px sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText('Canvas Active • Click "+ Draw Shape" to place polygon masks', cw / 2, ch / 2);
+      ctx.fillText('Use + Draw shape or + Image shape to begin', cw / 2, ch / 2);
       ctx.restore();
     }
-   }, [openModal, project, drawingShape, editorState, selectedShapeId, previewCursor, canvasTick, canvasResizeCount, highlightColor, secondaryColor]);
+   }, [project, drawingShape, editorState, selectedShapeId, previewCursor, canvasTick, canvasResizeCount, highlightColor, secondaryColor]);
 
   // ═══════════════════════════════════════════════════════════════
   // 4. QUALITY HANDLERS
@@ -2329,7 +2294,7 @@ export default function App() {
       await applyWallpaper(savedPath, '');
       setActiveEffect(null);
       setIsBaking(false);
-      setOpenModal(null);
+      setCollageName('Current canvas');
       const updated = await listWallpapers();
       setRealBakedWallpapers(updated);
     } catch (err: any) {
@@ -2359,7 +2324,8 @@ export default function App() {
       const updated = await listWallpapers();
       setRealBakedWallpapers(updated);
       setIsBaking(false);
-      setOpenModal('modal-baked');
+      closeDrawer(true);
+      setGalleryTab('library');
     } catch (err: any) {
       setIsBaking(false);
       console.error('Failed to save baked wallpaper:', err);
@@ -2374,7 +2340,7 @@ export default function App() {
       await removeEffect();
       await applyWallpaper(path, '');
       setActiveEffect(null);
-      setOpenModal(null);
+      setCollageName(bakedTitle(path, 0).title);
     } catch (err: any) {
       console.error('Failed to activate wallpaper:', err);
       alert(`Failed to activate: ${err?.message || err}`);
@@ -2399,6 +2365,314 @@ export default function App() {
   };
 
   // ═══════════════════════════════════════════════════════════════
+  // 11. WORKSPACE: rail navigation, wheel, keyboard, overlays, tour
+  // ═══════════════════════════════════════════════════════════════
+  const CARD_COUNT = 4;
+  const [nav, setNav] = useState(0);
+  const navRef = useRef(0);
+  navRef.current = nav;
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const notchRef = useRef<HTMLElement | null>(null);
+  const notchPillRef = useRef<HTMLSpanElement | null>(null);
+  const instantNavRef = useRef(true);
+  const [winSize, setWinSize] = useState({ w: window.innerWidth, h: window.innerHeight });
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const sheetOpenRef = useRef(false);
+  sheetOpenRef.current = sheetOpen;
+  const themeRef = useRef<ThemeHandle | null>(null);
+  const [tourOpen, setTourOpen] = useState(false);
+  const tourOpenRef = useRef(false);
+  tourOpenRef.current = tourOpen;
+  const pickerOpenRef = useRef(false);
+  pickerOpenRef.current = showWallpaperPicker;
+  const [galleryTab, setGalleryTab] = useState<'canvas' | 'library'>('canvas');
+  const [fxTouched, setFxTouched] = useState(false);
+  const [appVersion, setAppVersion] = useState('2.5.0');
+
+  useEffect(() => { getVersion().then(setAppVersion).catch(() => {}); }, []);
+
+  // Any desktop change other than a collage clears the collage label.
+  useEffect(() => {
+    if (activeEffect || modelActive || liveActive) setCollageName(null);
+  }, [activeEffect, modelActive, liveActive]);
+
+  const go = useCallback((i: number) => {
+    closeDrawer(true);
+    setNav(Math.max(0, Math.min(CARD_COUNT - 1, i)));
+  }, []);
+
+  const bump = (dir: number) => {
+    const track = trackRef.current;
+    if (!track || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const m = /translate3d\((-?[\d.]+)px/.exec(track.style.transform);
+    const x = m ? parseFloat(m[1]) : 0;
+    track.animate([
+      { transform: `translate3d(${x}px,0,0)` },
+      { transform: `translate3d(${x - dir * 26}px,0,0)` },
+      { transform: `translate3d(${x}px,0,0)` },
+    ], { duration: 380, easing: 'cubic-bezier(.25,1,.5,1)' });
+  };
+  const step = (dir: number) => {
+    const n = navRef.current + dir;
+    if (n < 0 || n >= CARD_COUNT) bump(dir); else go(n);
+  };
+  const stepRef = useRef(step);
+  stepRef.current = step;
+
+  const desktopOwner = activeEffect ? 0 : liveActive ? 1 : modelActive ? 2 : collageName ? 3 : -1;
+
+  // Place the track and the notch pill (after layout, so card widths are known).
+  useLayoutEffect(() => {
+    const track = trackRef.current;
+    if (!track) return;
+    const cards = Array.from(track.children) as HTMLElement[];
+    if (!cards.length) return;
+    const side = parseFloat(getComputedStyle(track).paddingLeft) || 0;
+    const last = cards[cards.length - 1];
+    const x = Math.max(0, Math.min(cards[nav].offsetLeft - side, last.offsetLeft + last.offsetWidth + side - window.innerWidth));
+    const instant = instantNavRef.current;
+    track.style.transition = instant ? 'none' : '';
+    track.style.transform = `translate3d(${-x}px,0,0)`;
+    const tab = notchRef.current?.querySelector<HTMLElement>(`[data-go="${nav}"]`), pill = notchPillRef.current;
+    if (tab && pill) {
+      pill.style.transition = instant ? 'none' : '';
+      pill.style.left = `${tab.offsetLeft}px`;
+      pill.style.width = `${tab.offsetWidth}px`;
+    }
+    instantNavRef.current = false;
+  }, [nav, winSize, desktopOwner]);
+
+  // Resizing re-places the track at once and closes floating panels.
+  useEffect(() => {
+    let last = { w: window.innerWidth, h: window.innerHeight };
+    const onResize = () => {
+      if (window.innerWidth === last.w && window.innerHeight === last.h) return;
+      last = { w: window.innerWidth, h: window.innerHeight };
+      // ("still" is only set by the development screenshot hook, whose capture resizes the window.)
+      if (!document.documentElement.classList.contains('still')) {
+        closeDrawer(true);
+        themeRef.current?.close(true);
+      }
+      instantNavRef.current = true;
+      setWinSize(last);
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  /* Wheel: one deliberate gesture = one card.
+     - A scroll area under the pointer (sliders, lists) always keeps the wheel, even at its ends.
+     - Trackpads: small movements are ignored (about 60px in one gesture is needed). After a move the
+       inertia tail of that swipe is ignored, but a fresh swipe re-arms at once: inertia only ever
+       decays, so a clear rise in speed (or a short pause) means the fingers moved again.
+     - Mouse wheels: one notch moves; a fast continuous spin moves at most once every 260ms. */
+  useEffect(() => {
+    const scrollerFrom = (el: Element | null): Element | null => {
+      for (; el && el !== document.body; el = el.parentElement) {
+        const oy = getComputedStyle(el).overflowY;
+        if ((oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight + 1) return el;
+      }
+      return null;
+    };
+    const W = { acc: 0, last: -1e9, locked: false, lockAt: 0, prev: 0, floor: 1e9 };
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey) { e.preventDefault(); return; } // no page zoom
+      const target = e.target instanceof Element ? e.target : null;
+      const overlay = sheetOpenRef.current || themeRef.current?.isOpen() || pickerOpenRef.current;
+      if (overlay || isDrawerOpen()) { if (!scrollerFrom(target)) e.preventDefault(); return; }
+      if (scrollerFrom(target)) return;
+      e.preventDefault();
+      if (tourOpenRef.current) return;
+      const t = e.timeStamp, gap = t - W.last;
+      W.last = t;
+      const horiz = Math.abs(e.deltaX) > Math.abs(e.deltaY);
+      let d = horiz ? e.deltaX : e.deltaY;
+      if (e.deltaMode === 1) d *= 40; else if (e.deltaMode === 2) d *= 400;
+      const mouse = e.deltaMode !== 0 || (!horiz && e.deltaX === 0 && Math.abs(d) >= 50 && Number.isInteger(d) && d % 10 === 0);
+      const a = Math.abs(d), prev = W.prev;
+      W.prev = a;
+      if (W.locked) {
+        W.floor = Math.min(W.floor, a);
+        const fresh = !mouse && t - W.lockAt > 90 && a > W.floor * 2 + 6 && a > prev * 1.35;
+        if (gap > 140 || (mouse && t - W.lockAt > 260) || fresh) { W.locked = false; W.acc = 0; } else return;
+      }
+      if (gap > 140) W.acc = 0;
+      W.acc += d;
+      if (!mouse && Math.abs(W.acc) < 60) return;
+      const dir = Math.sign(W.acc);
+      W.acc = 0; W.locked = true; W.lockAt = t; W.floor = a;
+      stepRef.current(dir);
+    };
+    window.addEventListener('wheel', onWheel, { passive: false });
+    return () => window.removeEventListener('wheel', onWheel);
+  }, []);
+
+  const startTour = useCallback(() => {
+    closeDrawer(true);
+    themeRef.current?.close(true);
+    setSheetOpen(false);
+    const wait = navRef.current === 0 ? 0 : 650;
+    if (navRef.current !== 0) setNav(0);
+    window.setTimeout(() => setTourOpen(true), wait);
+  }, []);
+  const endTour = useCallback(() => {
+    setTourOpen(false);
+    localStorage.setItem('graffiti_tour_v25', 'done');
+  }, []);
+
+  // First run: show the walkthrough once the workspace is up.
+  useEffect(() => {
+    if (showSplash || !settingsLoaded || localStorage.getItem('graffiti_tour_v25') === 'done') return;
+    const t = window.setTimeout(startTour, 500);
+    return () => window.clearTimeout(t);
+  }, [showSplash, settingsLoaded, startTour]);
+
+  // Keyboard: ← → move between sections; Esc closes the topmost layer.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (tourOpenRef.current) endTour();
+        else if (pickerOpenRef.current) setShowWallpaperPicker(false);
+        else if (themeRef.current?.isOpen()) themeRef.current.close();
+        else if (isDrawerOpen()) closeDrawer();
+        else if (sheetOpenRef.current) setSheetOpen(false);
+        else if (editorStateRef.current === 'DRAWING') cancelDrawingRef.current();
+        return;
+      }
+      const t = e.target as HTMLElement | null;
+      if (t?.closest('input, select, textarea, [role=slider]') || sheetOpenRef.current || themeRef.current?.isOpen()
+        || pickerOpenRef.current || tourOpenRef.current || e.ctrlKey || e.altKey || e.metaKey) return;
+      if (e.key === 'ArrowRight' || e.key === 'PageDown') { stepRef.current(1); e.preventDefault(); }
+      if (e.key === 'ArrowLeft' || e.key === 'PageUp') { stepRef.current(-1); e.preventDefault(); }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [endTour]);
+
+  const openSheet = () => { closeDrawer(true); themeRef.current?.close(true); setSheetOpen(true); };
+
+  // Reset the selected effect's sliders to their defaults.
+  const handleResetSliders = () => {
+    const spec = EFFECTS_DATA[selectedEffect] || [];
+    const defaults = Object.fromEntries(spec.map(p => [p.key, p.val]));
+    setEffectParams(prev => ({ ...prev, [selectedEffect]: { ...(prev[selectedEffect] || {}), ...defaults } }));
+    if (activeEffect === selectedEffect) {
+      for (const [k, v] of Object.entries(defaults)) void setSetting(k, v).catch(() => {});
+    }
+    const engineId = EFFECT_TO_ENGINE_ID[selectedEffect];
+    if (engineId) void saveEffectSettings(engineId, defaults).catch(() => {});
+  };
+
+  const openBakedInCanvas = async (path: string) => {
+    try {
+      const store = await load('gallery-project.json');
+      const filename = getPathFileName(path);
+      const currentProject = normalizeProject(projectRef.current);
+      // Save older canvas shapes state so user can always restore them!
+      await store.set('canvas_previous_project', currentProject);
+      setHasPreviousCanvas(true);
+      // Prefer metadata stored beside the PNG; fall back to legacy store entries.
+      let bakedProj: Project | null = null;
+      try { bakedProj = await loadBakedProject(path) as Project | null; } catch (_) { /* older builds */ }
+      if (!bakedProj) bakedProj = (await store.get<Project>(`baked_proj_${path}`)) ?? null;
+      if (!bakedProj && filename) bakedProj = (await store.get<Project>(`baked_proj_${filename}`)) ?? null;
+      let nextProj: Project;
+      if (bakedProj) {
+        const normalizedBaked = normalizeProject(bakedProj);
+        // A metadata record with no layers still represents a flattened baked image.
+        nextProj = normalizedBaked.shapes.length > 0
+          ? normalizedBaked
+          : createBakedImageProject(path, normalizedBaked.aspectRatio || currentProject.aspectRatio);
+      } else {
+        // Legacy builds did not write a project manifest. For files created by
+        // Graffiti, the current saved project is the best recoverable source.
+        const looksLikeGraffitiBake = /^gallery-\d+\.[^/.]+$/i.test(filename) || filename.toLowerCase() === 'active-collage.png';
+        nextProj = looksLikeGraffitiBake && currentProject.shapes.length > 1
+          ? currentProject
+          : createBakedImageProject(path, currentProject.aspectRatio);
+      }
+      setProject(nextProj);
+      projectRef.current = nextProj;
+      commitHistory(nextProj);
+      await saveProject(nextProj);
+      await store.save();
+      setSelectedShapeId(nextProj.shapes[0]?.id || null);
+      closeDrawer(true);
+      setGalleryTab('canvas');
+    } catch (err) {
+      console.error('Failed to open baked wallpaper in canvas:', err);
+    }
+  };
+
+  const restorePreviousCanvas = async () => {
+    try {
+      const store = await load('gallery-project.json');
+      const prev = await store.get<Project>('canvas_previous_project');
+      if (prev) {
+        const current = normalizeProject(projectRef.current);
+        const restored = normalizeProject(prev);
+        await store.set('canvas_previous_project', current);
+        setProject(restored);
+        projectRef.current = restored;
+        commitHistory(restored);
+        await saveProject(restored);
+        await store.save();
+        setSelectedShapeId(restored.shapes[0]?.id || null);
+      }
+    } catch (err) {
+      console.error('Failed to restore previous canvas shapes:', err);
+    }
+  };
+
+  const bakedTitle = (path: string, idx: number) => {
+    const fn = getPathFileName(path) || `Wallpaper ${idx + 1}`;
+    let title = fn.replace(/\.[^/.]+$/, '');
+    let date = '';
+    const m = fn.match(/(\d{13})/);
+    if (m) {
+      const d = new Date(Number(m[1]));
+      if (!isNaN(d.getTime())) { date = d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); title = `Collage ${date}`; }
+    }
+    if (fn.toLowerCase() === 'active-collage.png') title = 'Last applied canvas';
+    return { title, date };
+  };
+  // Development-only URL hooks for screenshot checks (stripped from release builds).
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    const q = new URLSearchParams(window.location.search);
+    if (q.has('notour')) localStorage.setItem('graffiti_tour_v25', 'done');
+    if (q.has('still')) document.documentElement.classList.add('still');
+    const t = window.setTimeout(() => {
+      if (q.has('hl')) handleHighlightChange('#' + q.get('hl'));
+      if (q.has('sec')) handleSecondaryChange('#' + q.get('sec'));
+      if (q.has('fx')) setSelectedEffect(q.get('fx')!);
+      if (q.has('at')) { instantNavRef.current = true; setNav(Number(q.get('at'))); }
+      if (q.has('lib')) setGalleryTab('library');
+    }, 1300);
+    const reopen = () => {
+      if (q.has('drawer')) document.querySelector<HTMLButtonElement>(`#${q.get('drawer')}`)?.closest('.xslot')?.querySelector<HTMLButtonElement>('.expand')?.click();
+      if (q.has('theme')) document.querySelector<HTMLButtonElement>('.theme')?.click();
+      if (q.has('sheet')) setSheetOpen(true);
+    };
+    const t2 = window.setTimeout(reopen, 1800);
+    return () => { window.clearTimeout(t); window.clearTimeout(t2); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const editorStateRef = useRef(editorState);
+  editorStateRef.current = editorState;
+  const cancelDrawingRef = useRef(cancelDrawing);
+  cancelDrawingRef.current = cancelDrawing;
+
+  // The gallery canvas follows its box (window and layout changes).
+  useEffect(() => {
+    const el = canvasContainerRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setCanvasResizeCount(c => c + 1));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // ═══════════════════════════════════════════════════════════════
   // HELPERS
   // ═══════════════════════════════════════════════════════════════
   const getEffectImagePath = (effect: string, key: string): string | null => {
@@ -2413,1162 +2687,368 @@ export default function App() {
     return !images.baseImage;
   };
 
-  const closeModalFromBackdrop = (event: React.MouseEvent<HTMLDivElement>) => {
-    if (event.target === event.currentTarget) setOpenModal(null);
+  const monitorInfo = getMonitorAspect();
+  const effectiveSelectedShapeId = (selectedShapeId && project.shapes.some(s => s.id === selectedShapeId))
+    ? selectedShapeId
+    : (project.shapes[0]?.id || null);
+  const selectedShape = project.shapes.find(s => s.id === effectiveSelectedShapeId) || null;
+
+  const fxImages = effectImages[selectedEffect] || {};
+  const fxImageA = selectedEffect === 'Cursor Reveal' ? fxImages.layerA ?? null
+    : selectedEffect === 'Depth Parallax' ? fxImages.testWallpaper ?? null : fxImages.baseImage ?? null;
+  const fxImageB = selectedEffect === 'Cursor Reveal' ? fxImages.layerB ?? null
+    : selectedEffect === 'Depth Parallax' ? fxImages.depthMap ?? null : null;
+  const sentence = (s: string) => s.charAt(0) + s.slice(1).toLowerCase();
+
+  const primaryImageOf = (effect: string) => {
+    const imgs = effectImages[effect] || {};
+    return effect === 'Cursor Reveal' ? imgs.layerA : effect === 'Depth Parallax' ? imgs.testWallpaper : imgs.baseImage;
+  };
+  const desktopStatus: DesktopStatus | null = activeEffect
+    ? { name: activeEffect, owner: 0, canStop: true, engine: 'Running',
+        meta: [getPathFileName(primaryImageOf(activeEffect) || ''), `${resolutions[resIdx]} · ${fpsOptions[fpsIdx]} fps cap`, liveFps > 0 ? `${Math.round(liveFps)} fps` : ''] }
+    : liveActive ? { name: 'Live wallpaper', owner: 1, canStop: true, engine: modelStatus, meta: [liveName ?? 'Video'] }
+    : modelActive ? { name: '3D wallpaper', owner: 2, canStop: true, engine: modelStatus, meta: [modelName ?? 'Model'] }
+    : collageName ? { name: 'Collage', owner: 3, canStop: false, engine: 'Set as wallpaper', meta: [collageName, 'Static wallpaper'] }
+    : null;
+  const stopDesktop = () => { if (activeEffect) void handleStopEffect(); else void handleStop3D(); };
+
+  const card = (i: number, label: string, outer: string, inner: string, children: React.ReactNode) => {
+    const away = nav !== i;
+    return (
+      <section key={i} className={`card ${outer}${away ? ' away' : ''}`} aria-label={label} aria-hidden={away}
+        onClick={away ? () => go(i) : undefined}>
+        <div className={`card-in ${inner}`} inert={away}>{children}</div>
+      </section>
+    );
   };
 
-  // ═══════════════════════════════════════════════════════════════
-  // RENDER
-  // ═══════════════════════════════════════════════════════════════
+  const TABS = ['Effects', 'Live wallpaper', '3D wallpaper', 'Gallery'];
+
   return (
     <>
-      {/* ─── SPLASH SCREEN ─── */}
-      <div id="splash-screen" className={showSplash ? '' : 'hidden'}>
-          <div className="splash-logo-box" aria-label="Graffiti">
-            <img src="/logos/Graffiti_New_Logo_Transparent.png" alt="Graffiti" />
-          </div>
+      {/* ─── SPLASH ─── */}
+      <div id="splash-screen" className={showSplash ? '' : 'hidden'} aria-hidden={!showSplash}>
+        <img src="/logos/Graffiti_New_Logo_Transparent.png" alt="Graffiti wall" />
       </div>
 
-      {/* ─── MAIN BENTO WORKSPACE ─── */}
-      <main className="workspace-wrapper" aria-label="Graffiti wallpaper workspace">
-        {/* ═══════════════ CARD 1: EFFECTS STUDIO ═══════════════ */}
-        <div className="card-effects-wrapper">
-          {/* Quality Circle Badges */}
-          <div className="card-effects-cutout">
-            <button className="top-circle-btn" id="btn-cycle-res" title="Click to cycle Resolution" onClick={handleCycleRes}>
-              <span className="circle-label">RES</span>
-              <span className="circle-val">{resolutions[resIdx]}</span>
+      {/* ─── TOP ─── */}
+      <div className="brand"><span className="mark"><img src="/logos/logo-mark.png" alt="" /></span><span className="word">Graffiti wall</span></div>
+      <div className="notch-wrap">
+        <nav className="notch" id="notch" ref={notchRef} aria-label="Sections">
+          <span className="cam" aria-hidden="true" />
+          <span className="npill" ref={notchPillRef} aria-hidden="true" />
+          {TABS.map((t, i) => (
+            <button key={t} type="button" className="ntab" data-go={i} aria-current={nav === i} onClick={() => go(i)}>
+              {t}{desktopOwner === i && <span className="live" title="On your desktop" />}
             </button>
-            <button className="top-circle-btn" id="btn-cycle-fps" title="Click to cycle Frame Rate" onClick={handleCycleFps}>
-              <span className="circle-label">FPS</span>
-              <span className="circle-val">{fpsOptions[fpsIdx]}</span>
-            </button>
-          </div>
+          ))}
+        </nav>
+      </div>
+      <div className="arrows">
+        <button type="button" className="round" aria-label="Previous section" disabled={nav === 0} onClick={() => step(-1)}><Icon name="left" /></button>
+        <button type="button" className="round" aria-label="Next section" disabled={nav === CARD_COUNT - 1} onClick={() => step(1)}><Icon name="right" /></button>
+      </div>
 
-          <section className="card-effects">
-            <div className="effects-header-meta">
-              <div className="effects-status-tag">
-                <span className={`status-dot ${activeEffect ? 'active' : ''}`} />
-                <span>{activeEffect ? `Active: ${activeEffect}` : liveFps > 0 ? `${liveFps.toFixed(0)} FPS` : 'Native GPU Ready'}</span>
-              </div>
-              <h1 className="card-title" style={{ marginTop: '10px' }}>Effects Studio</h1>
-              <p className="card-subtitle">Real-time interactive desktop shaders</p>
+      {/* ─── RAIL ─── */}
+      <main className="rail" aria-label="Graffiti wall workspace">
+        <div className="track" ref={trackRef}>
+          {card(0, 'Effects', 'pal-hl has-cutout', 'c-effects', <>
+            <div className="cutout">
+              <button type="button" className="circ" onClick={handleCycleRes} title={`Render resolution for effects: ${resolutions[resIdx]} (click to change)`}>
+                <small>RES</small><b>{resolutions[resIdx]}</b>
+              </button>
+              <button type="button" className="circ" onClick={handleCycleFps} title={`Frame-rate cap for effects: ${fpsOptions[fpsIdx]} (click to change)`}>
+                <small>FPS</small><b>{fpsOptions[fpsIdx]}</b>
+              </button>
             </div>
-
-            <div className="effects-controls-grid">
-              <div className="control-row-split">
-                <button className="pill-select-btn" id="btn-choose-effect" onClick={() => { setSidePopupView('effects'); setSidePopupOpen(true); }}>
-                  <span>{selectedEffect}</span>
-                  <span className="caret">▸</span>
-                </button>
-                <button className="pill-select-btn" id="btn-open-sliders" onClick={() => { setSidePopupView('sliders'); setSidePopupOpen(true); }}>
-                  <span>Sliders</span>
-                  <span className="caret">▸</span>
-                </button>
+            <div className="col fx-left">
+              <div className="tagline">
+                <span className={`dot${activeEffect ? ' on' : ''}`} />
+                <span>{activeEffect ? `Active: ${activeEffect}${liveFps > 0 ? ` · ${Math.round(liveFps)} fps` : ''}` : 'Native GPU ready'}</span>
               </div>
-
-              {/* Per-effect image status display */}
-              <div className={`effects-image-list ${(EFFECT_IMAGE_KEYS[selectedEffect] || []).length > 1 ? 'multi-image-list' : ''}`}>
+              <div><h1 className="card-title">Effects Studio</h1><p className="card-sub">Real-time interactive desktop shaders</p></div>
+              <div className="fx-list" id="fx-list">
+                {Object.keys(EFFECTS_DATA).map((name, i) => (
+                  <button key={name} type="button" className="pill" aria-pressed={selectedEffect === name} onClick={() => handleSelectEffect(name)}>
+                    <span className="n">0{i + 1}</span>{name}{activeEffect === name && <span className="live-d" title="On your desktop" />}
+                  </button>
+                ))}
+              </div>
+              <div className="fx-imgs">
                 {(EFFECT_IMAGE_KEYS[selectedEffect] || []).map(imgKey => {
                   const path = getEffectImagePath(selectedEffect, imgKey);
                   const label = EFFECT_IMAGE_LABELS[selectedEffect]?.[imgKey] || imgKey;
                   return (
-                    <button
-                      key={imgKey}
-                      className="pill-select-btn image-select-btn"
-                      onClick={() => handleImportImage(selectedEffect, imgKey)}
-                    >
-                      <span className="image-select-content" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '2px' }}>
-                        <span className="image-select-label">{EFFECT_IMAGE_KEYS[selectedEffect].length > 1 ? label : 'Choose image'}</span>
-                        <span className="image-select-name">{path ? getPathFileName(path) : (EFFECT_IMAGE_KEYS[selectedEffect].length > 1 ? 'Choose image' : 'Choose image')}</span>
-                      </span>
-                      <span className="caret">{path ? 'Change' : 'Browse'}</span>
+                    <button key={imgKey} type="button" className="pill" onClick={() => handleImportImage(selectedEffect, imgKey)}>
+                      <span className="grow"><span className="k">{label}</span><span className="v">{path ? getPathFileName(path) : 'Choose image…'}</span></span>
+                      <span className="act">{path ? 'Change' : 'Browse'}</span>
                     </button>
                   );
                 })}
               </div>
-            </div>
-
-            {/* Depth Parallax status messages */}
-            {selectedEffect === 'Depth Parallax' && isGeneratingDepth && (
-              <div style={{ padding: '8px 16px', fontSize: '0.8rem', color: 'var(--highlight)', fontWeight: 600 }}>
-                 {isDownloadingDepthModel ? 'Downloading the depth model (one time, about 95 MB)…' : 'Generating ML depth map…'}
+              {selectedEffect === 'Depth Parallax' && isGeneratingDepth && (
+                <div className="depth-note busy"><i /><span>{isDownloadingDepthModel ? 'Downloading the depth model (one time, about 95 MB)…' : 'Generating the depth map…'}</span></div>
+              )}
+              {selectedEffect === 'Depth Parallax' && !isGeneratingDepth && depthError && <p className="err">{depthError}</p>}
+              {selectedEffect === 'Depth Parallax' && !isGeneratingDepth && !depthError && fxImages.depthMap && (
+                <div className="depth-note"><i /><span>Depth map ready</span></div>
+              )}
+              <div className="row" style={{ marginTop: 'auto' }}>
+                <button type="button" id="btn-activate" className="btn-solid" onClick={handleActivateEffect} disabled={isActivateDisabled() || isActivatingEffect}>
+                  {isActivatingEffect ? 'Applying…'
+                    : isGeneratingDepth && selectedEffect === 'Depth Parallax' ? 'Generating…'
+                    : activeEffect === selectedEffect ? 'Re-apply' : 'Activate'}
+                </button>
+                <button type="button" className="btn-line" onClick={handleStopEffect} disabled={isActivatingEffect || !activeEffect}>Stop effect</button>
               </div>
-            )}
-            {selectedEffect === 'Depth Parallax' && depthError && (
-              <div style={{ padding: '8px 16px', fontSize: '0.8rem', color: 'var(--text-dark)', fontWeight: 600 }}>
-                 Warning: {depthError}
-              </div>
-            )}
-
-            <div className="effects-bottom-bar">
-              <button
-                className="btn-dark-pill"
-                id="btn-activate-effect"
-                onClick={handleActivateEffect}
-                disabled={isActivateDisabled() || isActivatingEffect}
-                style={{ opacity: isActivateDisabled() || isActivatingEffect ? 0.5 : 1 }}
-              >
-                {isActivatingEffect ? 'Applying…' :
-                 isGeneratingDepth && selectedEffect === 'Depth Parallax' ? 'Generating…' :
-                 activeEffect === selectedEffect ? 'Re-Apply' : 'Activate'}
-              </button>
-              <button className="btn-outline-pill" id="btn-stop-effect" onClick={handleStopEffect} disabled={isActivatingEffect}>
-                Stop Effect
-              </button>
             </div>
-          </section>
-
-          {/* ─── SIDE POPUP ─── */}
-          {sidePopupOpen && (
-            <aside className="effects-side-popup" id="effects-side-popup">
-              <div>
-                <div className="popup-top-bar">
-                  <h2>{sidePopupView === 'effects' ? 'Choose Effect' : `${selectedEffect} Sliders`}</h2>
-                  <button className="close-circle-x" onClick={() => setSidePopupOpen(false)}>✕</button>
-                </div>
-
-                {/* View A: Effect Selector */}
-                {sidePopupView === 'effects' && (
-                  <div className="effect-option-list">
-                    {Object.keys(EFFECTS_DATA).map(name => (
-                      <button
-                        key={name}
-                        className={`effect-item-btn ${selectedEffect === name ? 'selected' : ''}`}
-                        onClick={() => { handleSelectEffect(name); setSidePopupView('sliders'); }}
-                      >
-                        <span className="ef-name">{name}</span>
-                        <span className="ef-sub">{EFFECTS_DATA[name].length} params</span>
-                      </button>
-                    ))}
-                  </div>
+            <div className="stage">
+              <div id="fx-screen" className={`screen${fxTouched ? ' touched' : ''}`}>
+                <EffectPreview effect={selectedEffect} imageA={fxImageA} imageB={fxImageB}
+                  params={effectParams[selectedEffect] || {}} outlineColor={boOutlineColor} onTouched={() => setFxTouched(true)} />
+                {fxImageA ? <div className="hint">Move your cursor here to try it</div>
+                  : <div className="empty">Choose a picture to preview {selectedEffect}</div>}
+              </div>
+              <div className="stage-foot"><span>Live preview</span><span>{selectedEffect}</span></div>
+            </div>
+            <div className="col fx-right" style={{ gap: 6 }}>
+              <div className="row between"><span className="lbl">Sliders</span><button type="button" className="link" onClick={handleResetSliders}>Reset</button></div>
+              <Expandable id="fx-sliders" pal="pal-hl">
+                {(EFFECTS_DATA[selectedEffect] || []).map(p => (
+                  <Slider key={`${selectedEffect}-${p.key}`} label={sentence(p.name)} min={p.min} max={p.max} step={p.step}
+                    value={effectParams[selectedEffect]?.[p.key] ?? p.val}
+                    format={v => fmtNum(v, p.step, p.unit)}
+                    onChange={v => handleSliderChange(p.key, v)} onReset={() => handleSliderChange(p.key, p.val)} />
+                ))}
+                {selectedEffect === 'Cursor Reveal' && (
+                  <ToggleRow label="Disappear when the cursor rests" checked={crFadeWhenResting} onChange={handleFadeWhenRestingChange} />
                 )}
+                {selectedEffect === 'Brick Outline' && (
+                  <div className="check-row"><span>Outline colour</span>
+                    <input type="color" className="field" value={boOutlineColor} aria-label="Outline colour" onChange={e => handleOutlineColorChange(e.target.value)} /></div>
+                )}
+              </Expandable>
+            </div>
+          </>)}
 
-                {/* View B: Per-effect Image Imports + Sliders */}
-                {sidePopupView === 'sliders' && (
-                  <div className="sliders-list">
-                    {/* Image Import Buttons */}
-                    <div className="sliders-image-imports" style={{ marginBottom: '12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                      {(EFFECT_IMAGE_KEYS[selectedEffect] || []).map(imgKey => {
-                        const path = getEffectImagePath(selectedEffect, imgKey);
-                        const label = EFFECT_IMAGE_LABELS[selectedEffect]?.[imgKey] || imgKey;
+          {card(1, 'Live wallpaper', 'pal-dark', 'c-live',
+            <Suspense fallback={null}>
+              <LiveCard active={liveActive} visible={nav === 1} status={modelStatus} onActivated={handleLiveActivated} onStopped={handleLiveStopped} />
+            </Suspense>)}
+
+          {card(2, '3D wallpaper', 'pal-sec has-cutout', 'c-model',
+            <Suspense fallback={<div className="col m-left"><h2 className="card-title">3D wallpaper</h2><p className="card-sub">Loading…</p></div>}>
+              <ModelCard active={modelActive} visible={nav === 2} status={modelStatus} onActivated={handleModelActivated} onStopped={handleModelStopped} />
+            </Suspense>)}
+
+          {card(3, 'Gallery', 'pal-sec', 'c-gallery', <>
+            <div className="canvas-area">
+              <div className="row between" style={{ alignItems: 'flex-start', flexWrap: 'wrap', rowGap: 10 }}>
+                <div><h2 className="card-title">Gallery</h2><p className="card-sub">Draw shapes, fill them with colour or images, save collages</p></div>
+                <div className="row">
+                  <button type="button" className="pill sm" onClick={handleSaveCanvasToBaked} disabled={isBaking || editorState === 'DRAWING'}>{isBaking ? 'Saving…' : 'Save to library'}</button>
+                  <button type="button" className="btn-solid sm" onClick={handleActivateCanvas} disabled={isBaking || editorState === 'DRAWING'}>{isBaking ? 'Baking…' : 'Set as wallpaper'}</button>
+                </div>
+              </div>
+              <div className="board-box" ref={canvasContainerRef}>
+                <div className="board-fit">
+                  <span className="badge">Canvas ratio: {(!project.aspectRatio || project.aspectRatio === 'auto') ? `Auto (${monitorInfo.label})` : project.aspectRatio}</span>
+                <canvas ref={canvasRef} id="collage-canvas"
+                  style={{ cursor: editorState === 'DRAWING' ? 'crosshair' : (dragRef.current?.active ? 'grabbing' : (selectedShape?.imagePath ? 'grab' : 'default')) }}
+                  onPointerDown={handleCanvasPointerDown} onPointerMove={handleCanvasPointerMove} onPointerUp={handleCanvasPointerUp}
+                  onPointerLeave={handleCanvasPointerLeave} onWheel={handleCanvasWheel} />
+                </div>
+              </div>
+              <div className="toolbar">
+                {editorState === 'DRAWING' ? (
+                  <>
+                    <span className="draw-msg">Click to place points ({drawingShape.length}). Click the first point or Complete to close the shape.</span>
+                    <button type="button" className="btn-solid sm" onClick={finishDrawingShape} disabled={drawingShape.length < 3}>Complete shape</button>
+                    <button type="button" className="pill sm" onClick={cancelDrawing}>Cancel</button>
+                  </>
+                ) : (
+                  <>
+                    <button type="button" className="pill sm" onClick={startDrawing}>+ Draw shape</button>
+                    <button type="button" className="pill sm" onClick={handleAddImageShape}>+ Image shape</button>
+                    <button type="button" className="pill sm" onClick={handleUndo} disabled={historyIndex.current <= 0} title="Undo (Ctrl+Z)">Undo</button>
+                    <button type="button" className="pill sm" onClick={handleRedo} disabled={historyIndex.current >= history.current.length - 1} title="Redo (Ctrl+Y)">Redo</button>
+                    {hasPreviousCanvas && <button type="button" className="pill sm" onClick={restorePreviousCanvas} title="Bring back the shapes that were on the canvas before you opened a saved wallpaper">Restore shapes</button>}
+                    <button type="button" className="pill sm" onClick={handleClearAllCanvas} disabled={project.shapes.length === 0}>Clear all</button>
+                  </>
+                )}
+              </div>
+            </div>
+            <div className="col g-ctrl" style={{ gap: 10 }}>
+              <Seg label="Gallery panel" value={galleryTab} onChange={v => { closeDrawer(true); setGalleryTab(v); }}
+                options={[{ v: 'canvas', label: 'Canvas' }, { v: 'library', label: `Library · ${realBakedWallpapers.length}` }]} />
+              <div className="col grow" style={{ gap: 6 }} hidden={galleryTab !== 'canvas'}>
+                <Expandable id="g-panel" pal="pal-sec" sticky noun="panel">
+                  <div className="row between">
+                    <span className="lbl">Canvas ratio</span>
+                    <select className="field" aria-label="Canvas ratio" value={project.aspectRatio || 'auto'}
+                      onChange={e => { const next: Project = { ...projectRef.current, aspectRatio: e.target.value }; setProject(next); projectRef.current = next; commitHistory(next); saveProject(next); }}>
+                      <option value="auto">Auto ({monitorInfo.label})</option>
+                      <option value="16:9">16:9</option>
+                      <option value="16:10">16:10</option>
+                      <option value="21:9">21:9</option>
+                      <option value="3:2">3:2</option>
+                      <option value="4:3">4:3</option>
+                    </select>
+                  </div>
+                  <div className="lbl group-h">Background</div>
+                  <Seg label="Canvas background" style={{ marginTop: 6 }} value={project.background.type as 'color' | 'image'}
+                    onChange={v => handleSetBgType(v)} options={[{ v: 'color', label: 'Solid' }, { v: 'image', label: 'Image' }]} />
+                  {project.background.type === 'color' ? (
+                    <div className="row" style={{ marginTop: 8 }}>
+                      <input type="color" className="field" value={project.background.value} aria-label="Canvas background colour" onChange={e => handleSetBgColor(e.target.value)} />
+                      <span className="note">Behind every shape</span>
+                    </div>
+                  ) : (
+                    <div style={{ marginTop: 8 }}>
+                      <button type="button" className="pill" style={{ width: '100%' }} onClick={handleImportCanvasBackground}>
+                        <span className="grow"><span className="k">Image</span><span className="v">{project.background.value ? getPathFileName(project.background.value) : 'Choose image…'}</span></span>
+                        <span className="act">Browse</span>
+                      </button>
+                      <div className="row between" style={{ marginTop: 8 }}>
+                        <span className="note">Fit mode</span>
+                        <select className="field" aria-label="Background fit" value={project.background.fit} onChange={e => handleSetBgFit(e.target.value as any)}>
+                          <option value="cover">Cover</option><option value="contain">Contain</option><option value="stretch">Stretch</option><option value="tile">Tile</option>
+                        </select>
+                      </div>
+                    </div>
+                  )}
+                  <div className="lbl group-h">Shapes ({project.shapes.length})</div>
+                  {project.shapes.length === 0 ? (
+                    <p className="note" style={{ marginTop: 6 }}>No shapes yet. Use + Draw shape to draw a mask, or + Image shape to add a picture.</p>
+                  ) : (
+                    <div className="shape-list" style={{ marginTop: 6 }}>
+                      {project.shapes.map(s => (
+                        <button key={s.id} type="button" aria-pressed={s.id === effectiveSelectedShapeId} onClick={() => setSelectedShapeId(s.id)}>
+                          <i style={{ background: resolveShapeColor(s, highlightColor) }} />{s.name}<span>{s.imagePath ? 'Image' : 'Solid'}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {selectedShape && (
+                    <>
+                      <div className="row between group-h">
+                        <span className="lbl">{selectedShape.name}</span>
+                        <button type="button" className="link" onClick={() => handleDeleteShape(selectedShape.id)}>Delete shape</button>
+                      </div>
+                      <div className="sub-panel" style={{ marginTop: 6 }}>
+                        <div className="row between">
+                          <span style={{ fontSize: 13, fontWeight: 600 }}>Fill colour</span>
+                          <input type="color" className="field" value={resolveShapeColor(selectedShape, highlightColor)} aria-label="Fill colour"
+                            onChange={e => handleUpdateShapeColor(selectedShape.id, e.target.value)} />
+                        </div>
+                        {selectedShape.imagePath && (
+                          <Slider label="Colour overlay" min={0} max={1} step={0.01} value={selectedShape.overlayOpacity ?? 0}
+                            format={v => `${Math.round(v * 100)}%`} onChange={v => handleUpdateShapeOverlay(selectedShape.id, v)}
+                            onReset={() => handleUpdateShapeOverlay(selectedShape.id, 0)} />
+                        )}
+                        <button type="button" className="pill" onClick={() => handleAssignShapeImage(selectedShape.id)}>
+                          <span className="grow"><span className="k">Image</span><span className="v">{selectedShape.imagePath ? getPathFileName(selectedShape.imagePath) : 'Add image…'}</span></span>
+                          <span className="act">Browse</span>
+                        </button>
+                        {selectedShape.imagePath && (
+                          <>
+                            <button type="button" className="link" style={{ justifySelf: 'start' }} onClick={() => handleClearShapeImage(selectedShape.id)}>Remove image</button>
+                            <Slider label="Rotation" min={-180} max={180} step={1}
+                              value={Math.round(selectedShape.transform.rotate * (180 / Math.PI))} format={v => `${Math.round(v)}°`}
+                              onChange={v => updateShapeTransform(selectedShape.id, { rotate: (v * Math.PI) / 180 })}
+                              onReset={() => updateShapeTransform(selectedShape.id, { rotate: 0 })} />
+                            <button type="button" className="link" style={{ justifySelf: 'start' }} onClick={() => updateShapeTransform(selectedShape.id, { rotate: 0 })}>Reset rotation</button>
+                            <p className="note">Drag the image to place it, scroll to zoom, Shift + scroll to rotate. Hold Alt and drag to move the shape; drag corners to reshape it.</p>
+                          </>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </Expandable>
+              </div>
+              <div className="col grow" style={{ gap: 8 }} hidden={galleryTab !== 'library'}>
+                <div className="row between">
+                  <span className="lbl">Baked wallpapers · {realBakedWallpapers.length} saved</span>
+                  {realBakedWallpapers[0] && <button type="button" className="link" onClick={() => void revealItemInDir(realBakedWallpapers[0]).catch(() => {})}>Open folder</button>}
+                </div>
+                <Scroll className="grow">
+                  {realBakedWallpapers.length === 0 ? (
+                    <div className="empty-lib">
+                      <b>No saved collages yet</b>
+                      <p className="note">Make one on the canvas, then use Save to library.</p>
+                      <button type="button" className="pill sm" onClick={() => setGalleryTab('canvas')}>Open the canvas</button>
+                    </div>
+                  ) : (
+                    <div className="baked">
+                      {realBakedWallpapers.map((path, idx) => {
+                        const { title, date } = bakedTitle(path, idx);
                         return (
-                          <button
-                            key={imgKey}
-                            className={`pill-select-btn ${path ? 'active' : ''}`}
-                            onClick={() => handleImportImage(selectedEffect, imgKey)}
-                            style={{ fontSize: '0.82rem' }}
-                          >
-                            <span className="image-select-content" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '1px' }}>
-                              <span style={{ fontSize: '0.6rem', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>{label}</span>
-                              <span className="image-select-name">{path ? getPathFileName(path) : 'Import Image…'}</span>
-                            </span>
-                            <span className="caret" style={{ fontSize: '0.72rem' }}>Browse</span>
-                          </button>
+                          <div key={path} className="bk">
+                            <div className="im"><img src={convertFileSrc(path)} alt="" loading="lazy" /></div>
+                            <div className="t"><b title={title}>{title}</b>{date && !title.includes(date) && <span>{date}</span>}</div>
+                            <div className="a">
+                              <button type="button" className="go" title="Set as wallpaper" onClick={() => handleActivateBakedWallpaper(path)}>Set</button>
+                              <button type="button" className="ed" title="Open in canvas to edit it" onClick={() => void openBakedInCanvas(path)}>Edit</button>
+                              <button type="button" className="del" aria-label={`Delete ${title}`} title="Delete from disk" onClick={() => handleDeleteBakedWallpaper(path)}><Icon name="trash" size={14} /></button>
+                            </div>
+                          </div>
                         );
                       })}
-
-                      {/* Depth Parallax: depth map status */}
-                      {selectedEffect === 'Depth Parallax' && isGeneratingDepth && (
-                        <div style={{ fontSize: '0.76rem', color: 'var(--highlight)', fontWeight: 600, padding: '4px 0' }}>
-                           {isDownloadingDepthModel ? 'Downloading the depth model (one time, about 95 MB)…' : 'Generating depth map…'}
-                        </div>
-                      )}
-                      {selectedEffect === 'Depth Parallax' && depthError && (
-                        <div style={{ fontSize: '0.76rem', color: 'var(--text-dark)', fontWeight: 500, padding: '4px 0' }}>
-                          {depthError}
-                        </div>
-                      )}
                     </div>
-
-                    {/* Parameter Sliders */}
-                    {(EFFECTS_DATA[selectedEffect] || []).map((p) => {
-                      const curVal = effectParams[selectedEffect]?.[p.key] ?? p.val;
-                      return (
-                        <div key={p.key} className="slider-group">
-                          <div className="slider-label-row">
-                            <span>{p.name}</span>
-                            <span>{typeof curVal === 'number' ? (Number.isInteger(curVal) ? curVal : curVal.toFixed(3)) : curVal}{p.unit}</span>
-                          </div>
-                          <input
-                            type="range"
-                            min={p.min}
-                            max={p.max}
-                            step={p.step}
-                            value={curVal}
-                            onChange={(e) => handleSliderChange(p.key, parseFloat(e.target.value))}
-                          />
-                        </div>
-                      );
-                    })}
-
-                    {/* Special: Cursor Reveal — Fade When Resting */}
-                    {selectedEffect === 'Cursor Reveal' && (
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '8px 0' }}>
-                        <input
-                          type="checkbox"
-                          id="crFadeResting"
-                          checked={crFadeWhenResting}
-                          onChange={(e) => handleFadeWhenRestingChange(e.target.checked)}
-                          style={{ width: '16px', height: '16px', accentColor: 'var(--highlight)' }}
-                        />
-                        <label htmlFor="crFadeResting" style={{ margin: 0, cursor: 'pointer', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                          Disappear when cursor is resting
-                        </label>
-                      </div>
-                    )}
-
-                    {/* Special: Brick Outline — Color Picker */}
-                    {selectedEffect === 'Brick Outline' && (
-                      <div className="slider-group">
-                        <div className="slider-label-row">
-                          <span>Outline Color</span>
-                          <span style={{ fontFamily: 'monospace' }}>{boOutlineColor}</span>
-                        </div>
-                        <input
-                          type="color"
-                          value={boOutlineColor}
-                          onChange={(e) => handleOutlineColorChange(e.target.value)}
-                          style={{ width: '100%', height: '36px', border: 'none', borderRadius: '10px', cursor: 'pointer', padding: 0, background: 'transparent' }}
-                        />
-                      </div>
-                    )}
-                  </div>
-                )}
+                  )}
+                </Scroll>
+                <div className="path" title={bakedWallpapersDir}>{bakedWallpapersDir || '%APPDATA%\\Graffiti\\baked_wallpapers\\'}</div>
               </div>
-
-              <div style={{ paddingTop: '12px', borderTop: '1px solid var(--border-soft)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                  {sidePopupView === 'effects' ? 'Select an effect to configure' : 'Live shader parameters'}
-                </span>
-                <button className="btn-dark-pill" style={{ padding: '8px 16px', fontSize: '0.78rem' }} onClick={() => setSidePopupOpen(false)}>
-                  Done
-                </button>
-              </div>
-            </aside>
-          )}
-        </div>
-
-        {/* ═══════════════ CARD 2: GALLERY ═══════════════ */}
-        <section className="bento-card card-gallery">
-          <div className="gallery-top-row">
-            <div>
-              <h2 className="card-title">Gallery</h2>
-              <p className="card-subtitle">Custom polygon masks & saved collages</p>
             </div>
-            <span className="badge-outline">{realBakedWallpapers.length} Baked Saved</span>
-          </div>
-          <div className="gallery-capsules">
-            <button className="gallery-capsule-btn" onClick={() => setOpenModal('modal-canvas')}>
-              <span className="cap-num">Workspace 01</span>
-              <div>
-                <div className="cap-title">Canvas</div>
-                <div className="cap-desc">Draw shapes, fill colors or images & layer masks</div>
-              </div>
-            </button>
-            <button className="gallery-capsule-btn" onClick={() => setOpenModal('modal-baked')}>
-              <span className="cap-num">Library 02</span>
-              <div>
-                <div className="cap-title">Baked Wallpapers</div>
-                <div className="cap-desc">Activate or re-open saved collages on Canvas</div>
-              </div>
-            </button>
-          </div>
-          <div className="gallery-timeline-line">
-            <span>Local Storage Engine</span>
-            <span>Non-destructive editing</span>
-          </div>
-        </section>
-
-        {/* ═══════════════ CARD 3: WEB WALLPAPER ═══════════════ */}
-        <section className="bento-card card-web">
-          <div className="web-header-row">
-            <div>
-              <h2 className="card-title">3D &amp; live wallpaper</h2>
-              <p className="card-subtitle">A .glb model that follows your cursor, or a looping video clip</p>
-            </div>
-            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-              <button className="btn-dark-pill" onClick={() => setOpenModal('modal-web')}>Set Model</button>
-              <button className="btn-dark-pill" onClick={() => setOpenModal('modal-live')}>Set Video</button>
-            </div>
-          </div>
-          <div className="web-bars-stack">
-            <div className="roadmap-bar muted">
-              <span>{liveActive ? 'Active Video' : 'Active Model'}</span>
-              <span>{liveActive ? (liveName ?? 'Video') : (modelName ?? 'None loaded (.glb)')}</span>
-            </div>
-            <div className="roadmap-bar highlight-bar">
-              <span>Engine State</span>
-              <span>{modelStatus}</span>
-            </div>
-          </div>
-          <div className="web-actions-row">
-            <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', fontWeight: 500 }}>
-              Native GPU renderer, pauses behind full-screen apps
-            </span>
-            <button className="btn-outline-pill" onClick={handleStop3D} disabled={!modelActive && !liveActive}>
-              {liveActive ? 'Stop Live Wallpaper' : 'Stop 3D Wallpaper'}
-            </button>
-          </div>
-        </section>
-
-        {/* ═══════════════ CARD 4: SETTINGS / THEME / ABOUT ═══════════════ */}
-        <div className="subgrid-three">
-          <button className="mini-card-settings" onClick={() => setOpenModal('settings-page')}>
-            <div className="settings-circle-badge" aria-hidden="true"><SettingsIcon size={31} strokeWidth={2.25} /></div>
-            <div className="settings-card-text">
-              <div className="s-title">Settings</div>
-              <div className="s-sub">Startup & power rules</div>
-            </div>
-          </button>
-
-          <button className="mini-card-theme" onClick={() => setOpenModal('modal-theme')}>
-            <div>
-              <div style={{ fontSize: '1.15rem', fontWeight: 700 }}>Theme</div>
-                <div style={{ fontSize: '0.76rem', opacity: 0.7, marginTop: '2px' }}>Two color controls</div>
-            </div>
-            <div className="theme-wave-accent">
-              <span className="theme-pill-indicator">Customize</span>
-            </div>
-          </button>
-
-          <div className="mini-card-about">
-            <button className="about-bottom-trigger" onClick={() => setOpenModal('modal-about')}>
-              <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', fontWeight: 700 }}>Workspace guide</div>
-            </button>
-          </div>
+          </>)}
         </div>
       </main>
 
-      {/* ═══════════════ MODAL: CANVAS STUDIO ═══════════════ */}
-      {openModal === 'modal-canvas' && (() => {
-        const monitorInfo = getMonitorAspect();
-        const effectiveSelectedShapeId = (selectedShapeId && project.shapes.some(s => s.id === selectedShapeId))
-          ? selectedShapeId
-          : (project.shapes[0]?.id || null);
-        const selectedShape = project.shapes.find(s => s.id === effectiveSelectedShapeId) || null;
+      {/* ─── DOCK ─── */}
+      <Dock ref={themeRef} status={desktopStatus} onStop={stopDesktop} onGo={go} onSettings={openSheet} onWalkthrough={startTour}
+        highlight={highlightColor} secondary={secondaryColor} onHighlight={handleHighlightChange} onSecondary={handleSecondaryChange}
+        onResetTheme={handleResetTheme} onThemeOpen={noop} />
 
-        return (
-          <div className="modal-backdrop" onMouseDown={closeModalFromBackdrop}>
-            <div className="popup-window large">
-              <div className="popup-top-bar">
-                <h2>Canvas Studio</h2>
-                <button className="close-circle-x" onClick={() => setOpenModal(null)}>✕</button>
-              </div>
+      <SettingsSheet open={sheetOpen} onClose={() => setSheetOpen(false)} settings={appSettings}
+        onSetting={(k, v) => void handleUpdateSetting(k, v)} autostart={autostartEnabled} autostartError={autostartError}
+        onToggleAutostart={handleToggleAutostart} gpus={gpuAdapters} onReset={handleResetDefaults} version={appVersion} />
 
-              <div className="canvas-workspace-grid">
-                <div className="canvas-editor-column">
-                <div className="drawing-board-container" ref={canvasContainerRef}>
-                  <div style={{
-                    position: 'absolute',
-                    top: 14,
-                    left: 18,
-                    background: 'rgba(25, 28, 25, 0.88)',
-                    backdropFilter: 'blur(8px)',
-                    color: 'var(--highlight)',
-                    padding: '4px 10px',
-                    borderRadius: '12px',
-                    fontSize: '0.72rem',
-                    fontWeight: 600,
-                    letterSpacing: '0.02em',
-                    pointerEvents: 'none',
-                    border: '1px solid rgba(255, 255, 255, 0.12)',
-                    zIndex: 10
-                  }}>
-                    Canvas Ratio: {(!project.aspectRatio || project.aspectRatio === 'auto') ? `Auto (${monitorInfo.label})` : project.aspectRatio}
-                  </div>
+      <Tour open={tourOpen} onEnd={endTour} />
 
-                  <canvas
-                    ref={canvasRef}
-                    id="collage-canvas"
-                    style={{
-                      cursor: editorState === 'DRAWING'
-                        ? 'crosshair'
-                        : (dragRef.current?.active
-                          ? 'grabbing'
-                          : (selectedShape?.imagePath ? 'grab' : 'default'))
-                    }}
-                    onPointerDown={handleCanvasPointerDown}
-                    onPointerMove={handleCanvasPointerMove}
-                    onPointerUp={handleCanvasPointerUp}
-                    onPointerLeave={handleCanvasPointerLeave}
-                    onWheel={handleCanvasWheel}
-                  />
-                </div>
-                <div className="canvas-bottom-toolbar">
-                    {editorState === 'DRAWING' ? (
-                      <>
-                        <span style={{ color: 'var(--secondary)', fontSize: '0.78rem', padding: '0 8px', display: 'flex', alignItems: 'center' }}>
-                          Click to place points ({drawingShape.length}). Click start or Complete.
-                        </span>
-                        <button
-                          className="toolbar-btn highlight"
-                          onClick={finishDrawingShape}
-                          disabled={drawingShape.length < 3}
-                          style={{ opacity: drawingShape.length < 3 ? 0.5 : 1 }}
-                        >
-                          Complete Shape
-                        </button>
-                        <button className="toolbar-btn" onClick={cancelDrawing}>
-                          Cancel
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <button
-                          className="toolbar-btn"
-                          onClick={handleUndo}
-                          disabled={historyIndex.current <= 0}
-                          style={{ opacity: historyIndex.current <= 0 ? 0.5 : 1 }}
-                          title="Undo (Ctrl+Z)"
-                        >
-                          Undo
-                        </button>
-                        <button
-                          className="toolbar-btn"
-                          onClick={handleRedo}
-                          disabled={historyIndex.current >= history.current.length - 1}
-                          style={{ opacity: historyIndex.current >= history.current.length - 1 ? 0.5 : 1 }}
-                          title="Redo (Ctrl+Y)"
-                        >
-                          Redo
-                        </button>
-                        {hasPreviousCanvas && (
-                          <button
-                            className="toolbar-btn"
-                            onClick={async () => {
-                              try {
-                                const store = await load('gallery-project.json');
-                                 const prev = await store.get<Project>('canvas_previous_project');
-                                 if (prev) {
-                                   const current = normalizeProject(projectRef.current);
-                                   const restored = normalizeProject(prev);
-                                   await store.set('canvas_previous_project', current);
-                                   setProject(restored);
-                                   projectRef.current = restored;
-                                   commitHistory(restored);
-                                   await saveProject(restored);
-                                   await store.save();
-                                   setSelectedShapeId(restored.shapes[0]?.id || null);
-                                 }
-                              } catch (err) {
-                                console.error('Failed to restore previous canvas shapes:', err);
-                              }
-                            }}
-                            title="Restore older shapes that were in the canvas before opening a baked wallpaper"
-                            style={{ borderColor: 'rgba(223, 255, 79, 0.5)', color: 'var(--highlight)' }}
-                          >
-                            Restore Shapes
-                          </button>
-                        )}
-                        <button className="toolbar-btn highlight" onClick={startDrawing}>
-                          + Draw Shape
-                        </button>
-                        <button className="toolbar-btn" onClick={handleAddImageShape}>
-                          + Image Layer
-                        </button>
-                        <button className="toolbar-btn" onClick={handleClearAllCanvas} style={{ color: '#ff6b6b' }}>
-                          Clear
-                        </button>
-                        <button
-                          className="toolbar-btn highlight"
-                          onClick={handleActivateCanvas}
-                          disabled={isBaking}
-                        >
-                          {isBaking ? 'Baking…' : 'Activate'}
-                        </button>
-                        <button
-                          className="toolbar-btn"
-                          onClick={handleSaveCanvasToBaked}
-                          disabled={isBaking}
-                        >
-                          {isBaking ? 'Saving…' : 'Save to Baked'}
-                        </button>
-                      </>
-                    )}
-                </div>
-                </div>
-
-                <div className="canvas-sidebar">
-                  {/* Canvas Ratio Selector */}
-                  <div className="sidebar-box">
-                    <h4>Canvas Ratio</h4>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-                      <span style={{ fontSize: '0.74rem', color: 'var(--text-muted)', fontWeight: 600 }}>Screen Ratio</span>
-                      <select
-                        value={project.aspectRatio || 'auto'}
-                        onChange={(e) => {
-                          const next: Project = { ...projectRef.current, aspectRatio: e.target.value };
-                          setProject(next);
-                          projectRef.current = next;
-                          commitHistory(next);
-                          saveProject(next);
-                        }}
-                        style={{
-                          padding: '5px 8px',
-                          borderRadius: '8px',
-                          border: '1px solid var(--border-soft)',
-                           background: 'var(--secondary)',
-                          fontSize: '0.78rem',
-                          fontWeight: 600,
-                          maxWidth: '160px'
-                        }}
-                      >
-                        <option value="auto">Auto (Monitor: {monitorInfo.label})</option>
-                        <option value="16:9">16:9 Widescreen</option>
-                        <option value="16:10">16:10 Display</option>
-                        <option value="21:9">21:9 Ultrawide</option>
-                        <option value="3:2">3:2 Surface/Book</option>
-                        <option value="4:3">4:3 Standard</option>
-                      </select>
-                    </div>
-                    <div style={{ fontSize: '0.70rem', color: 'var(--text-muted)' }}>
-                      {(!project.aspectRatio || project.aspectRatio === 'auto')
-                         ? `Auto-mimicking monitor: ${monitorInfo.label}`
-                        : `Locked to ${project.aspectRatio}`}
-                    </div>
-                  </div>
-
-                  <div className="sidebar-box">
-                    <h4>Canvas Background</h4>
-                    <div className="control-row-split" style={{ marginBottom: '8px' }}>
-                      <button
-                        type="button"
-                        className={`pill-select-btn ${project.background.type === 'color' ? 'active' : ''}`}
-                        onClick={() => handleSetBgType('color')}
-                      >
-                        Solid
-                      </button>
-                      <button
-                        type="button"
-                        className={`pill-select-btn ${project.background.type === 'image' ? 'active' : ''}`}
-                        onClick={() => handleSetBgType('image')}
-                      >
-                        Image
-                      </button>
-                    </div>
-                    {project.background.type === 'color' ? (
-                      <input
-                        type="color"
-                        value={project.background.value}
-                        onChange={(e) => handleSetBgColor(e.target.value)}
-                        style={{ width: '100%', height: '38px', border: 'none', borderRadius: '10px', cursor: 'pointer' }}
-                      />
-                    ) : (
-                      <>
-                        <button className="pill-select-btn" style={{ width: '100%', fontSize: '0.8rem', marginBottom: '8px' }} onClick={handleImportCanvasBackground}>
-                          <span>{project.background.value ? project.background.value.split('\\').pop() : 'Browse Image…'}</span>
-                          <span className="caret">Browse</span>
-                        </button>
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-                          <span style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>Fit Mode</span>
-                          <select
-                            value={project.background.fit}
-                            onChange={(e) => handleSetBgFit(e.target.value as any)}
-                            style={{
-                              padding: '5px 8px',
-                              borderRadius: '8px',
-                              border: '1px solid var(--border-soft)',
-                               background: 'var(--secondary)',
-                              fontSize: '0.78rem'
-                            }}
-                          >
-                            <option value="cover">Cover</option>
-                            <option value="contain">Contain</option>
-                            <option value="stretch">Stretch</option>
-                            <option value="tile">Tile</option>
-                          </select>
-                        </div>
-                      </>
-                    )}
-                  </div>
-
-                  <div className="sidebar-box">
-                    <h4>Shapes List ({project.shapes.length})</h4>
-                    {project.shapes.length === 0 ? (
-                      <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)', margin: '4px 0' }}>
-                        No shapes yet. Click <strong>+ Draw Shape</strong> to draw custom masks.
-                      </p>
-                    ) : (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', maxHeight: '160px', overflowY: 'auto' }}>
-                        {project.shapes.map((s) => (
-                          <button
-                            key={s.id}
-                            className="shape-pill-item"
-                            onClick={() => setSelectedShapeId(s.id)}
-                            style={{
-                               background: s.id === effectiveSelectedShapeId ? 'var(--highlight)' : 'var(--secondary)',
-                              color: s.id === effectiveSelectedShapeId ? 'var(--text-dark)' : 'inherit',
-                              fontWeight: s.id === effectiveSelectedShapeId ? 700 : 500,
-                              cursor: 'pointer',
-                              border: 'none',
-                              textAlign: 'left',
-                            }}
-                          >
-                            <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                               <span style={{ width: '12px', height: '12px', borderRadius: '50%', background: resolveShapeColor(s, highlightColor), display: 'inline-block', border: '1px solid rgba(0,0,0,0.2)' }} />
-                              {s.name}
-                            </span>
-                            <span className="shape-kind">{s.imagePath ? 'Image' : 'Solid'}</span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Selected Shape Controls */}
-                  {selectedShape && (
-                    <div className="sidebar-box">
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <h4 style={{ margin: 0 }}>{selectedShape.name}</h4>
-                        <button
-                          onClick={() => handleDeleteShape(selectedShape.id)}
-                          title="Delete shape"
-                           style={{ background: 'transparent', border: 'none', color: 'var(--text-dark)', cursor: 'pointer', fontSize: '0.9rem' }}
-                        >
-                          Delete
-                        </button>
-                      </div>
-
-                      <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginBottom: '4px', textTransform: 'uppercase', letterSpacing: '0.04em' }}>Fill Color</div>
-                      <input
-                        type="color"
-                         value={resolveShapeColor(selectedShape, highlightColor)}
-                        onChange={(e) => handleUpdateShapeColor(selectedShape.id, e.target.value)}
-                        style={{ width: '100%', height: '36px', border: 'none', borderRadius: '10px', cursor: 'pointer', marginBottom: '8px' }}
-                      />
-
-                      {selectedShape.imagePath && (
-                        <div style={{ marginBottom: '10px' }}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.72rem', marginBottom: '4px' }}>
-                            <span style={{ color: 'var(--text-muted)', fontWeight: 600 }}>Color Overlay</span>
-                            <strong style={{ color: 'var(--text-dark)' }}>{Math.round((selectedShape.overlayOpacity ?? 0) * 100)}%</strong>
-                          </div>
-                          <input
-                            type="range"
-                            min="0"
-                            max="1"
-                            step="0.01"
-                            value={selectedShape.overlayOpacity ?? 0}
-                            onChange={(e) => handleUpdateShapeOverlay(selectedShape.id, parseFloat(e.target.value))}
-                            style={{ width: '100%', cursor: 'pointer' }}
-                          />
-                        </div>
-                      )}
-
-                      <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginBottom: '4px', textTransform: 'uppercase', letterSpacing: '0.04em' }}>Image</div>
-                      <button
-                        className="pill-select-btn"
-                        style={{ width: '100%', fontSize: '0.8rem' }}
-                        onClick={() => handleAssignShapeImage(selectedShape.id)}
-                      >
-                        <span>{selectedShape.imagePath ? selectedShape.imagePath.split(/[\\/]/).pop() : 'Add Image…'}</span>
-                        <span className="caret">Browse</span>
-                      </button>
-
-                      {selectedShape.imagePath && (
-                        <>
-                          <button
-                            className="btn-outline-pill"
-                            style={{ width: '100%', marginTop: '6px', fontSize: '0.76rem' }}
-                            onClick={() => handleClearShapeImage(selectedShape.id)}
-                          >
-                            Remove Image
-                          </button>
-
-                          {/* Rotation Controls */}
-                          <div style={{ marginTop: '10px' }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.74rem', marginBottom: '4px' }}>
-                              <span style={{ color: 'var(--text-muted)', fontWeight: 600 }}>Rotation</span>
-                              <strong style={{ color: 'var(--text-dark)' }}>
-                                {Math.round(selectedShape.transform.rotate * (180 / Math.PI))}°
-                              </strong>
-                            </div>
-                            <input
-                              type="range"
-                              min="-180"
-                              max="180"
-                              step="1"
-                              value={Math.round(selectedShape.transform.rotate * (180 / Math.PI))}
-                              onChange={(e) => {
-                                const deg = parseFloat(e.target.value);
-                                updateShapeTransform(selectedShape.id, { rotate: (deg * Math.PI) / 180 });
-                              }}
-                              style={{ width: '100%', cursor: 'pointer' }}
-                            />
-                            <button
-                              type="button"
-                              className="btn-outline-pill transform-reset-btn"
-                              title="Reset Rotation (0°)"
-                              onClick={() => updateShapeTransform(selectedShape.id, { rotate: 0 })}
-                            >
-                              Reset rotation
-                            </button>
-                          </div>
-
-                          <div className="canvas-gesture-help">
-                            <strong>Mouse controls:</strong> drag the image to position it, scroll to zoom, and use <strong>Shift + scroll</strong> to rotate. Hold <strong>Alt</strong> while dragging to move the mask; drag corners to reshape it.
-                          </div>
-                        </>
-                      )}
-
-                      <button
-                        className="btn-outline-pill"
-                         style={{ width: '100%', marginTop: '8px', borderColor: 'var(--text-dark)', color: 'var(--text-dark)', fontSize: '0.76rem' }}
-                        onClick={() => handleDeleteShape(selectedShape.id)}
-                      >
-                        Delete Shape
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
-
-      {/* ═══════════════ MODAL: BAKED WALLPAPERS ═══════════════ */}
-      {openModal === 'modal-baked' && (
-        <div className="modal-backdrop" onMouseDown={closeModalFromBackdrop}>
-          <div className="popup-window" style={{ maxWidth: '880px', width: '92%' }}>
-            <div className="popup-top-bar">
-              <h2>Baked Wallpapers</h2>
-              <button className="close-circle-x" onClick={() => setOpenModal(null)}>✕</button>
-            </div>
-            <div className="path-banner">
-              <span>Saved Location: <strong>{bakedWallpapersDir || '%APPDATA%\\Graffiti\\baked_wallpapers\\'}</strong></span>
-              <span style={{ fontSize: '0.75rem', opacity: 0.7 }}>Local Storage</span>
-            </div>
-            <div className="baked-grid" style={{ maxHeight: '480px', overflowY: 'auto', paddingRight: '4px' }}>
-              {realBakedWallpapers.length === 0 ? (
-                <div style={{ gridColumn: '1 / -1', textAlign: 'center', padding: '48px 16px', color: 'var(--text-muted)' }}>
-                  <div style={{ fontWeight: 700, fontSize: '1.05rem', color: 'var(--text-dark)' }}>No Baked Wallpapers Yet</div>
-                  <p style={{ fontSize: '0.84rem', marginTop: '6px', marginBottom: '20px', maxWidth: '420px', margin: '6px auto 20px' }}>
-                    Create custom geometric collages, texture overlays and layer masks in Canvas Studio and save them directly here.
-                  </p>
-                  <button className="btn-dark-pill" onClick={() => setOpenModal('modal-canvas')}>
-                    Open Canvas Studio
-                  </button>
-                </div>
-              ) : (
-                realBakedWallpapers.map((path, idx) => {
-                  const fileName = path.split('\\').pop() || `Wallpaper #${idx + 1}`;
-                  let title = fileName.replace(/\.[^/.]+$/, '');
-                  let dateLabel = 'Saved Wallpaper';
-                  const timestampMatch = fileName.match(/(\d{13})/);
-                  if (timestampMatch) {
-                    const date = new Date(Number(timestampMatch[1]));
-                    if (!isNaN(date.getTime())) {
-                      dateLabel = date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-                      title = `Collage ${dateLabel}`;
-                    }
-                  }
-
-                  return (
-                    <div key={path} className="baked-card">
-                      <div className="baked-preview" style={{ background: '#111311', border: '1px solid var(--border-soft)' }}>
-                        <img
-                          src={convertFileSrc(path)}
-                          alt={fileName}
-                          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                        />
-                      </div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginTop: '4px' }}>
-                        <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', paddingRight: '6px' }}>
-                          <div style={{ fontWeight: 700, fontSize: '0.92rem', color: 'var(--text-dark)', overflow: 'hidden', textOverflow: 'ellipsis' }}>{title}</div>
-                          <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>{dateLabel}</div>
-                        </div>
-                        <button
-                          className="ghost-icon-btn"
-                          onClick={() => handleDeleteBakedWallpaper(path)}
-                          title="Delete wallpaper from disk"
-                          style={{
-                            background: 'transparent',
-                            border: 'none',
-                            cursor: 'pointer',
-                             color: 'var(--text-dark)',
-                            padding: '4px 6px',
-                            borderRadius: '6px',
-                            fontSize: '0.85rem'
-                          }}
-                        >
-                           Delete
-                        </button>
-                      </div>
-                      <div className="control-row-split" style={{ marginTop: '8px', gap: '8px' }}>
-                        <button
-                          className="btn-dark-pill"
-                          style={{ padding: '8px 12px', fontSize: '0.76rem', flex: 1 }}
-                          onClick={() => handleActivateBakedWallpaper(path)}
-                        >
-                          Activate
-                        </button>
-                        <button
-                          className="btn-outline-pill"
-                          style={{ padding: '8px 12px', fontSize: '0.76rem', flex: 1 }}
-                          onClick={async () => {
-                            try {
-                              const store = await load('gallery-project.json');
-                               const filename = getPathFileName(path);
-                               const currentProject = normalizeProject(projectRef.current);
-
-                               // Save older canvas shapes state so user can always restore them!
-                               await store.set('canvas_previous_project', currentProject);
-                               setHasPreviousCanvas(true);
-
-                               // Prefer metadata stored beside the PNG. This keeps the
-                               // editable layer project tied to the baked file even if
-                               // the store key/path representation changes.
-                               let bakedProj: Project | null = null;
-                               try {
-                                 bakedProj = await loadBakedProject(path) as Project | null;
-                               } catch (_) {
-                                 // Older builds do not have the sidecar command; use the
-                                 // legacy store entries below.
-                               }
-                               if (!bakedProj) bakedProj = (await store.get<Project>(`baked_proj_${path}`)) ?? null;
-                               if (!bakedProj && filename) {
-                                 bakedProj = (await store.get<Project>(`baked_proj_${filename}`)) ?? null;
-                               }
-
-                               let nextProj: Project;
-                               if (bakedProj) {
-                                 const normalizedBaked = normalizeProject(bakedProj);
-                                 // A metadata record with no layers still represents a flattened
-                                 // baked image. Open that PNG as the only editable layer rather
-                                 // than leaving the previous canvas underneath it.
-                                 nextProj = normalizedBaked.shapes.length > 0
-                                   ? normalizedBaked
-                                   : createBakedImageProject(path, normalizedBaked.aspectRatio || currentProject.aspectRatio);
-                               } else {
-                                 // Legacy builds did not write a project manifest. For files
-                                 // created by Graffiti, the current saved project is the best
-                                 // recoverable source for the individual layers. Only fall
-                                 // back to a single flattened layer when that source is not
-                                 // available; a PNG alone cannot be decomposed back into its
-                                 // original images.
-                                 const looksLikeGraffitiBake = /^gallery-\d+\.[^/.]+$/i.test(filename)
-                                   || filename.toLowerCase() === 'active-collage.png';
-                                 nextProj = looksLikeGraffitiBake && currentProject.shapes.length > 1
-                                   ? currentProject
-                                   : createBakedImageProject(path, currentProject.aspectRatio);
-                               }
-
-                               setProject(nextProj);
-                               projectRef.current = nextProj;
-                               commitHistory(nextProj);
-                               await saveProject(nextProj);
-                               await store.save();
-                               setSelectedShapeId(nextProj.shapes[0]?.id || null);
-                               setOpenModal('modal-canvas');
-                            } catch (err) {
-                              console.error('Failed to open baked wallpaper in canvas:', err);
-                            }
-                          }}
-                        >
-                          Open in Canvas
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ═══════════════ MODAL: 3D MODEL WALLPAPER ═══════════════ */}
-      {openModal === 'modal-web' && (
-        <Suspense fallback={<div className="modal-backdrop" />}>
-          <ModelWallpaperModal
-            active={modelActive}
-            onClose={() => setOpenModal(null)}
-            onActivated={handleModelActivated}
-            onStopped={handleModelStopped}
-          />
-        </Suspense>
-      )}
-
-      {/* ═══════════════ MODAL: LIVE (VIDEO) WALLPAPER ═══════════════ */}
-      {openModal === 'modal-live' && (
-        <Suspense fallback={<div className="modal-backdrop" />}>
-          <LiveWallpaperModal
-            active={liveActive}
-            onClose={() => setOpenModal(null)}
-            onActivated={handleLiveActivated}
-            onStopped={handleLiveStopped}
-          />
-        </Suspense>
-      )}
-
-      {/* ═══════════════ MODAL: THEME ═══════════════ */}
-      {openModal === 'modal-theme' && (
-        <div className="modal-backdrop" onMouseDown={closeModalFromBackdrop}>
-          <div className="popup-window compact">
-            <div className="popup-top-bar">
-              <h2>App Theme</h2>
-              <button className="close-circle-x" onClick={() => setOpenModal(null)}>✕</button>
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-              <div className="setting-row">
-                <div>
-                  <div style={{ fontWeight: 700 }}>Highlight Color</div>
-                  <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>Default: Neon Chartreuse (#dfff4f)</div>
-                </div>
-                <input type="color" value={highlightColor} onChange={(e) => handleHighlightChange(e.target.value)}
-                  style={{ width: '54px', height: '40px', border: 'none', background: 'none', cursor: 'pointer' }} />
-              </div>
-              <div className="setting-row">
-                <div>
-                  <div style={{ fontWeight: 700 }}>Secondary Color</div>
-                  <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>Default: Soft White (#f4f6f4)</div>
-                </div>
-                <input type="color" value={secondaryColor} onChange={(e) => handleSecondaryChange(e.target.value)}
-                  style={{ width: '54px', height: '40px', border: 'none', background: 'none', cursor: 'pointer' }} />
-              </div>
-              <button className="btn-outline-pill" onClick={handleResetTheme}>Reset to Default Palette</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ═══════════════ MODAL: ABOUT ═══════════════ */}
-      {openModal === 'modal-about' && (
-        <div className="modal-backdrop" onMouseDown={closeModalFromBackdrop}>
-          <div className="popup-window">
-            <div className="popup-top-bar">
-              <h2>About Graffiti Workspace</h2>
-              <button className="close-circle-x" onClick={() => setOpenModal(null)}>✕</button>
-            </div>
-            <div className="about-scroll-sections">
-              <div className="about-info-card">
-                <h3>Step-by-Step: How to Use</h3>
-                <ol>
-                  <li><strong>Set Global Output:</strong> Click the two top circular badges above Effects Studio to set your target <strong>Resolution</strong> and <strong>FPS</strong>.</li>
-                  <li><strong>Effects Studio:</strong> Click <em>Choose Effect</em> to pick a shader, import your wallpaper image(s), fine-tune <em>Sliders</em>, and hit <strong>Activate</strong>.</li>
-                  <li><strong>Gallery Collages:</strong> Open <em>Canvas</em> to draw custom polygon masks, or open <em>Baked Wallpapers</em> to re-edit or activate creations.</li>
-                  <li><strong>Web Wallpaper:</strong> Click <em>Set Model</em> to load a 3D <code>.glb</code> asset, adjust camera offsets, and render live on your desktop.</li>
-                </ol>
-              </div>
-              <div className="about-info-card">
-                <h3>All 6 Effects Explained</h3>
-                <ul>
-                  <li><strong>Cursor Reveal:</strong> Blends two wallpaper layers, uncovering the hidden layer around your cursor like a brush.</li>
-                  <li><strong>Gravity Lens:</strong> Warps the wallpaper around the cursor using fluid gravitational refraction physics.</li>
-                  <li><strong>Glass Lens:</strong> Magnifies and refracts through a realistic glass sphere with chromatic dispersion.</li>
-                  <li><strong>Space Ball:</strong> Simulates pressing a 3D sphere into a tactile, deformable surface with directional shading.</li>
-                  <li><strong>Brick Outline:</strong> Illuminates procedural brick/grid edges strictly around the cursor position.</li>
-                  <li><strong>Depth Parallax:</strong> Uses an on-device AI depth map to shift layers as your mouse moves.</li>
-                </ul>
-              </div>
-              <div className="about-info-card">
-                <h3>Memory Costs of Web Wallpaper</h3>
-                <p>Unlike native 2D GPU shaders (~25–45 MB VRAM), <strong>Web Wallpaper</strong> initializes an embedded Chromium/WebView2 context:</p>
-                <ul>
-                  <li><strong>Base WebView Overhead:</strong> ~90 MB – 140 MB RAM.</li>
-                  <li><strong>GLB Geometry & Textures:</strong> ~60 MB – 250 MB GPU VRAM depending on poly count.</li>
-                  <li><strong>Optimization Tip:</strong> Enable <em>Pause When Hidden</em> in Settings to reduce idle power draw.</li>
-                </ul>
-              </div>
-              <div className="about-info-card">
-                <h3>What the Next Update Brings (v2.1)</h3>
-                <ul>
-                  <li><strong>Audio-Reactive Shaders:</strong> Real-time audio spectrum bindings for all 6 studio effects and 3D models.</li>
-                  <li><strong>Multi-Monitor Span:</strong> Assign independent effects or 3D models per display.</li>
-                  <li><strong>Shattered Mirror & Voronoï Shaders:</strong> New procedural cursor fracture effects.</li>
-                  <li><strong>Draco-Compressed GLB:</strong> Up to 60% lower VRAM usage on Web Wallpapers.</li>
-                </ul>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ═══════════════ SETTINGS FULL OVERLAY ═══════════════ */}
-      {openModal === 'settings-page' && (
-        <div id="settings-page-view" onMouseDown={(event) => {
-          if (event.target === event.currentTarget) setOpenModal(null);
-        }}>
-          <div className="settings-page-container">
-            <div className="popup-top-bar">
-              <div>
-                <span className="settings-eyebrow">ENGINE CONTROL</span>
-                <h2>Settings</h2>
-              </div>
-              <button className="close-circle-x" onClick={() => setOpenModal(null)}>✕</button>
-            </div>
-            <div className="settings-sections">
-              <section className="settings-section">
-                <div className="settings-section-heading">
-                  <div>
-                    <span className="settings-section-kicker">01 / STARTUP</span>
-                    <h3>Launch behavior</h3>
-                  </div>
-                  <span className="settings-section-mark">AUTO</span>
-                </div>
-                <div className="setting-row">
-                  <div>
-                    <div className="setting-title">Launch at Startup</div>
-                    <div className="setting-description">Start Graffiti silently when signing into Windows.</div>
-                    {autostartError && <div className="setting-description settings-inline-error">{autostartError}</div>}
-                  </div>
-                  <button
-                    className={`toggle-pill ${autostartEnabled ? 'on' : ''}`}
-                    aria-pressed={autostartEnabled}
-                    onClick={handleToggleAutostart}
-                  >
-                    <span className="toggle-dot" />{autostartEnabled ? 'ON' : 'OFF'}
-                  </button>
-                </div>
-                <div className="setting-row setting-row-input">
-                  <div>
-                    <div className="setting-title">Idle Timeout</div>
-                    <div className="setting-description">Pause the engine after no mouse movement. Set 0 to disable.</div>
-                  </div>
-                  <label className="settings-number-control">
-                    <input type="number" min="0" value={appSettings.idleTimeout}
-                      onChange={(e) => handleUpdateSetting('idleTimeout', parseFloat(e.target.value) || 0)} />
-                    <span>sec</span>
-                  </label>
-                </div>
-                <div className="setting-row setting-row-input">
-                  <div>
-                    <div className="setting-title">Renderer GPU</div>
-                    <div className="setting-description">Choose the adapter used by native effects. Changing it restarts the renderer.</div>
-                  </div>
-                  <label className="settings-select-control">
-                    <select value={appSettings.preferredGPU} onChange={(e) => handleUpdateSetting('preferredGPU', e.target.value)}>
-                      <option value="Automatic">Automatic</option>
-                      {gpuAdapters.filter((adapter) => adapter !== 'Automatic').map((adapter) => (
-                        <option key={adapter} value={adapter}>{adapter}</option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-              </section>
-
-              <section className="settings-section">
-                <div className="settings-section-heading">
-                  <div>
-                    <span className="settings-section-kicker">02 / POWER</span>
-                    <h3>Pause rules</h3>
-                  </div>
-                  <span className="settings-section-mark">SMART</span>
-                </div>
-                <div className="settings-rule-grid">
-                  <div className="setting-row">
-                    <div>
-                      <div className="setting-title">When hidden</div>
-                      <div className="setting-description">Pause when a maximized window covers the desktop.</div>
-                    </div>
-                    <button className={`toggle-pill ${appSettings.pauseHidden ? 'on' : ''}`} onClick={() => handleUpdateSetting('pauseHidden', !appSettings.pauseHidden)}>
-                      <span className="toggle-dot" />{appSettings.pauseHidden ? 'ON' : 'OFF'}
-                    </button>
-                  </div>
-                  <div className="setting-row">
-                    <div>
-                      <div className="setting-title">Fullscreen</div>
-                      <div className="setting-description">Pause during fullscreen games or video playback.</div>
-                    </div>
-                    <button className={`toggle-pill ${appSettings.pauseFullscreen ? 'on' : ''}`} onClick={() => handleUpdateSetting('pauseFullscreen', !appSettings.pauseFullscreen)}>
-                      <span className="toggle-dot" />{appSettings.pauseFullscreen ? 'ON' : 'OFF'}
-                    </button>
-                  </div>
-                  <div className="setting-row">
-                    <div>
-                      <div className="setting-title">Battery saver</div>
-                      <div className="setting-description">Pause when unplugged or Battery Saver is active.</div>
-                    </div>
-                    <button className={`toggle-pill ${appSettings.pauseBattery ? 'on' : ''}`} onClick={() => handleUpdateSetting('pauseBattery', !appSettings.pauseBattery)}>
-                      <span className="toggle-dot" />{appSettings.pauseBattery ? 'ON' : 'OFF'}
-                    </button>
-                  </div>
-                  <div className="setting-row">
-                    <div>
-                      <div className="setting-title">Session lock</div>
-                      <div className="setting-description">Pause when Windows is locked with Win + L.</div>
-                    </div>
-                    <button className={`toggle-pill ${appSettings.pauseSessionLocked ? 'on' : ''}`} onClick={() => handleUpdateSetting('pauseSessionLocked', !appSettings.pauseSessionLocked)}>
-                      <span className="toggle-dot" />{appSettings.pauseSessionLocked ? 'ON' : 'OFF'}
-                    </button>
-                  </div>
-                </div>
-              </section>
-
-              <section className="settings-section settings-danger-section">
-                <div>
-                  <span className="settings-section-kicker">03 / RECOVERY</span>
-                  <h3>Restore defaults</h3>
-                  <p>Restores the default rules and restarts the renderer engine.</p>
-                </div>
-                <button className="settings-reset-button" onClick={handleResetDefaults}>Reset settings</button>
-              </section>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ═══════════════ MODAL: WALLPAPER PICKER ═══════════════ */}
+      {/* ─── WALLPAPER PICKER ─── */}
       {showWallpaperPicker && pickerTarget && (
-        <div className="modal-backdrop" onClick={() => setShowWallpaperPicker(false)}>
-          <div className="popup-window" onClick={e => e.stopPropagation()} style={{ maxWidth: '540px' }}>
-            <div className="popup-top-bar">
-              <h2>Select Wallpaper Source</h2>
-              <button className="close-circle-x" onClick={() => setShowWallpaperPicker(false)}>✕</button>
+        <div className="dlg-back" onMouseDown={e => { if (e.target === e.currentTarget) setShowWallpaperPicker(false); }}>
+          <div className="dlg pal-sec" role="dialog" aria-label="Choose a picture">
+            <div className="row between">
+              <h2>Choose a picture</h2>
+              <button type="button" className="x" aria-label="Close" onClick={() => setShowWallpaperPicker(false)}><Icon name="x" /></button>
             </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-              {/* Browse local files */}
-              <button
-                className="pill-select-btn"
-                style={{ padding: '16px 20px', fontSize: '0.92rem' }}
-                onClick={async () => {
-                  setShowWallpaperPicker(false);
-                  if (pickerTarget) {
-                    await executeDirectImport(pickerTarget.effect, pickerTarget.imageKey);
-                  }
-                }}
-              >
-                 <span style={{ fontWeight: 700 }}>Browse local files…</span>
-                <span className="caret">Open</span>
-              </button>
-
-              {/* Previously imported wallpapers */}
-              {pickerWallpapers.length > 0 && (
-                <div>
-                  <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', fontWeight: 600, marginBottom: '10px', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                    Previously Imported ({pickerWallpapers.length})
-                  </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(120px, 1fr))', gap: '10px', maxHeight: '360px', overflowY: 'auto' }}>
-                    {pickerWallpapers.map((wp, idx) => {
-                      let imgSrc: string;
-                      try { imgSrc = convertFileSrc(wp); } catch { imgSrc = wp; }
-                      return (
-                        <div
-                          key={idx}
-                          style={{ position: 'relative', cursor: 'pointer', borderRadius: '12px', overflow: 'hidden', border: '2px solid transparent', transition: 'border-color 0.2s' }}
-                          onClick={() => {
-                            if (pickerTarget) {
-                              applyImageToEffect(pickerTarget.effect, pickerTarget.imageKey, wp);
-                            }
-                            setShowWallpaperPicker(false);
-                          }}
-                          onMouseEnter={e => (e.currentTarget.style.borderColor = 'var(--highlight)')}
-                          onMouseLeave={e => (e.currentTarget.style.borderColor = 'transparent')}
-                        >
-                          <img src={imgSrc} style={{ width: '100%', aspectRatio: '16/9', objectFit: 'cover', display: 'block' }} alt="" />
-                          <div style={{ fontSize: '0.65rem', padding: '4px 6px', color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {wp.split('\\').pop()}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
+            <button type="button" className="pill" autoFocus onClick={async () => {
+              setShowWallpaperPicker(false);
+              if (pickerTarget) await executeDirectImport(pickerTarget.effect, pickerTarget.imageKey);
+            }}>
+              <span className="grow"><span className="v">Browse your files…</span></span><span className="act">Open</span>
+            </button>
+            {pickerWallpapers.length > 0 && (
+              <>
+                <div className="lbl">Used before · {pickerWallpapers.length}</div>
+                <div className="grid">
+                  {pickerWallpapers.map(wp => {
+                    let src: string;
+                    try { src = convertFileSrc(wp); } catch { src = wp; }
+                    return (
+                      <button key={wp} type="button" title={getPathFileName(wp)} onClick={() => {
+                        if (pickerTarget) applyImageToEffect(pickerTarget.effect, pickerTarget.imageKey, wp);
+                        setShowWallpaperPicker(false);
+                      }}>
+                        <img src={src} alt="" loading="lazy" /><span>{getPathFileName(wp)}</span>
+                      </button>
+                    );
+                  })}
                 </div>
-              )}
-            </div>
+              </>
+            )}
           </div>
         </div>
       )}
