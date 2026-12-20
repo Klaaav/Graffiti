@@ -73,12 +73,12 @@ export default function ModelStage() {
 
   return (
     <section id="model" className="model-console" ref={section} aria-labelledby="model-title">
-      <div className="model-topline"><span>04 / WEB WALLPAPER</span><span>3D MODELS / WEBVIEW</span></div>
+      <div className="model-topline"><span>04 / 3D WALLPAPER</span><span>3D MODELS / NATIVE</span></div>
       <div className="model-copy">
         <h2 id="model-title">Move through<br /><span>another world.</span></h2>
-        <p className="signal-kicker">WEB WALLPAPER MODE</p>
+        <p className="signal-kicker">3D WALLPAPER MODE</p>
         <p>Import a GLB model and let it live behind the desktop.</p>
-        <small>Web Wallpaper renders 3D models in an embedded WebView, which can use more RAM and GPU resources than native image effects.</small>
+        <small>Version 2.0 renders models natively on the GPU. The model follows your cursor and is redrawn only while it moves.</small>
       </div>
       <div className="model-viewport">
         {visible && <model-viewer ref={viewer} src="/models/model.glb" alt="Interactive 3D wallpaper model" camera-controls={false} interaction-prompt="none" camera-orbit="0deg 72deg 3.8m" min-camera-orbit="auto auto 3.8m" max-camera-orbit="auto auto 3.8m" min-field-of-view="30deg" max-field-of-view="30deg" exposure="1.1" shadow-intensity="0.7" loading="lazy" />}
@@ -89,7 +89,7 @@ export default function ModelStage() {
           name="Webwallpaper"
         />
 
-        <div className="model-lock">WEBVIEW<br /><strong>3D</strong></div>
+        <div className="model-lock">NATIVE<br /><strong>3D</strong></div>
         <div className="model-hint">{loaded ? 'Move your pointer to look around' : 'Calibrating view…'}</div>
       </div>
     </section>

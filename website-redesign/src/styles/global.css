@@ -401,9 +401,11 @@ img, video { display: block; max-width: 100%; }
 .release-card p { min-height: 44px; margin: 0 0 24px; color: var(--muted); font-size: 12px; line-height: 1.65; }
 .release-meta { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 22px; padding-top: 12px; border-top: 1px solid var(--line); color: var(--gold-light); font-size: 9px; letter-spacing: .12em; }
 .release-card .button { width: 100%; }
-.release-card-planned ul { margin: 32px 0 0; padding: 0; list-style: none; }
-.release-card-planned li { position: relative; padding: 13px 0 13px 18px; border-top: 1px solid var(--line); color: var(--ivory); font-size: 11px; line-height: 1.5; }
-.release-card-planned li::before { content: ""; position: absolute; top: 19px; left: 0; width: 6px; height: 6px; background: var(--gold); transform: rotate(45deg); }
+.release-card-planned { grid-column: 1 / -1; }
+.release-card ul { margin: 32px 0 0; padding: 0; list-style: none; }
+.release-card-current ul { margin: 0 0 24px; }
+.release-card li { position: relative; padding: 13px 0 13px 18px; border-top: 1px solid var(--line); color: var(--ivory); font-size: 11px; line-height: 1.5; }
+.release-card li::before { content: ""; position: absolute; top: 19px; left: 0; width: 6px; height: 6px; background: var(--gold); transform: rotate(45deg); }
 .release-dialog-note { margin: 26px 0 0; color: var(--muted); font-size: 10px; line-height: 1.6; }
 .feedback-module { position: relative; overflow: hidden; padding-bottom: 140px; align-items: center; }
 .feedback-module > :not(.feedback-decor) { position: relative; z-index: 1; }

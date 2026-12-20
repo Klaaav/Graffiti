@@ -31,6 +31,7 @@ The hero uses no supplied wallpaper image. Its alternate signal poster is author
 
 ## Verified destinations
 
-- `downloads/Graffiti_1.0.0_x64-setup.exe` is the tracked Version 1.0 NSIS installer, copied from the Tauri release bundle. Its measured size is 100,073,110 bytes (95.44 MiB / 100.07 MB).
-- The website's Version 1.0 download link points to `https://github.com/Klaaav/Graffiti/raw/refs/heads/master/downloads/Graffiti_1.0.0_x64-setup.exe`.
+- `downloads/Graffiti_2.0.0_x64-setup.exe` is the tracked Version 2.0 NSIS installer, copied from the Tauri release bundle. Its measured size is 100,473,559 bytes (95.82 MiB / 100.47 MB).
+- `downloads/Graffiti_1.0.0_x64-setup.exe` is the tracked Version 1.0 NSIS installer (the November 16 build). Its measured size is 100,346,054 bytes (95.70 MiB / 100.35 MB).
+- The website's latest-version button and Version 2.0 link point to `https://github.com/Klaaav/Graffiti/raw/refs/heads/master/downloads/Graffiti_2.0.0_x64-setup.exe`; the Version 1.0 link points to the `Graffiti_1.0.0_x64-setup.exe` file beside it.
 - Feedback is backed by the same-origin Worker/D1 API; the public list renders safely below the existing form with category, rating, and thumbs voting, while the standalone Tauri admin app handles review state and classification.
