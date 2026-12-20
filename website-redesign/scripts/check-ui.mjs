@@ -177,7 +177,7 @@ try {
     assert.equal(await page.locator('#release-dialog').getByText('Curved shapes in Gallery alongside straight-sided shapes', { exact: true }).count(), 1, 'Curved Gallery shapes are listed as planned.');
     assert.equal(await page.locator('#release-dialog').getByText('Native 3D wallpapers that follow your cursor', { exact: true }).count(), 1, 'Native 3D is listed as shipped in 2.0.');
     assert.equal(await page.locator('#release-dialog').getByText('New cursor-reactive effects', { exact: true }).count(), 1, 'New effects are listed as planned.');
-    assert.equal(await page.locator('#release-dialog').getByText('Live wallpapers', { exact: true }).count(), 1, 'Live wallpapers are listed as planned.');
+    assert.equal(await page.locator('#release-dialog').getByText('Live video wallpapers, trimmed on a timeline', { exact: true }).count(), 1, 'Live wallpapers are listed as shipped in 2.0.');
     const releaseLinks = page.locator('#release-dialog a[download]');
     assert.equal(await releaseLinks.nth(0).getAttribute('href'), installerURL, 'Version 2.0 points to the repository installer.');
     assert.equal(await releaseLinks.nth(1).getAttribute('href'), previousInstallerURL, 'Version 1.0 points to its repository installer.');

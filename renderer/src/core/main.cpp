@@ -203,17 +203,25 @@ bool InitD3D(HWND hwnd, int width, int height) {
 
     D3D_DRIVER_TYPE driverType = selectedAdapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE;
 
+    // VIDEO_SUPPORT lets the live wallpaper decode video on this device in
+    // hardware. A driver that rejects it still gets a device without it
+    // (video then decodes in software).
     HRESULT hr = D3D11CreateDevice(
         selectedAdapter,
         driverType,
         nullptr,
-        createDeviceFlags,
+        createDeviceFlags | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
         featureLevels, ARRAYSIZE(featureLevels),
         D3D11_SDK_VERSION,
         &g_pd3dDevice,
         &featureLevel,
         &g_pd3dDeviceContext
     );
+    if (FAILED(hr)) {
+        hr = D3D11CreateDevice(selectedAdapter, driverType, nullptr, createDeviceFlags,
+                               featureLevels, ARRAYSIZE(featureLevels), D3D11_SDK_VERSION,
+                               &g_pd3dDevice, &featureLevel, &g_pd3dDeviceContext);
+    }
     
     if (selectedAdapter) {
         selectedAdapter->Release();
@@ -859,7 +867,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPSTR /*lpC
         if (g_pluginLoader.ActiveFpsCap(pluginFps)) fpsCap = pluginFps;
         else if (!QualityManager::IsFpsCapUserSet() && g_pluginLoader.ActiveRendersOnDemand()) fpsCap = 0;
         const bool paused = PowerManager::IsPaused();
-        bool shouldRender = PowerManager::ShouldRenderFrame(fpsCap);
+        // A plugin with its own frame pacing (3D, video) is not slowed to
+        // 10 FPS when the mouse is idle: a playing video must stay smooth.
+        bool shouldRender = PowerManager::ShouldRenderFrame(fpsCap, !g_pluginLoader.ActiveFpsCap(pluginFps));
         static bool wasPaused = false;
 
         if (!paused && wasPaused) {
@@ -943,10 +953,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPSTR /*lpC
                     if (newPlugin->Initialize) {
                         newPlugin->Initialize(&g_pluginContext);
                     }
-                    // Image effects cannot use a 3D scene file; wait for the
-                    // UI's apply_wallpaper instead of presenting an empty frame.
-                    const bool newIsModel3D = g_pluginLoader.GetActivePluginName().find("Model3D") != std::string::npos;
-                    if (IsSceneFile(g_lastLayerA) && !newIsModel3D) {
+                    // A scene file (3D model, live video) belongs to the plugin
+                    // that wrote it; wait for the UI's apply_wallpaper instead
+                    // of handing it to a different plugin.
+                    if (IsSceneFile(g_lastLayerA)) {
                         g_lastLayerA.clear();
                         g_lastLayerB.clear();
                         g_hasWallpaperLoaded = false;

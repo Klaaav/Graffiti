@@ -41,6 +41,11 @@ fn resolve_model_path() -> Result<PathBuf, String> {
         }
     }
 
+    // Downloaded by the app when the install folder was not writable.
+    if let Some(dir) = app_data_model_dir() {
+        candidates.push(dir.join("depth_model.onnx"));
+    }
+
     if let Ok(current_dir) = std::env::current_dir() {
         candidates.push(current_dir.join("depth_model.onnx"));
     }
@@ -113,6 +118,77 @@ fn format_runtime_error(stage: &str, error: impl std::fmt::Display) -> String {
     format!("Depth generation failed while {}: {}", stage, detail)
 }
 
+fn app_data_model_dir() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("Graffiti"))
+}
+
+/// The installer downloads the model during setup (it is not in the
+/// installer). If that failed, for example offline, fetch it now with the same
+/// script, which verifies its SHA-256 before putting it in place.
+fn download_model() -> Result<PathBuf, String> {
+    // One download at a time; a caller that waited may find it done.
+    static DOWNLOAD_LOCK: Mutex<()> = Mutex::new(());
+    let _guard = DOWNLOAD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Ok(path) = resolve_model_path() {
+        return Ok(path);
+    }
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(Path::to_path_buf))
+        .ok_or("Could not locate the Graffiti folder")?;
+    let mut script = exe_dir.join("fetch_depth_model.ps1");
+    if !script.is_file() {
+        // Development build: the script lives in the source tree.
+        script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("windows").join("fetch_depth_model.ps1");
+    }
+    if !script.is_file() {
+        return Err("The depth model is missing and its download script was not found. Reinstall Graffiti.".into());
+    }
+
+    // Prefer the install folder (removed with the app); fall back to AppData
+    // when it is not writable (an all-users install).
+    let writable = |dir: &Path| {
+        let probe = dir.join(".graffiti-write-test");
+        let ok = fs::write(&probe, b"").is_ok();
+        let _ = fs::remove_file(&probe);
+        ok
+    };
+    let dest_dir = if writable(&exe_dir) {
+        exe_dir
+    } else {
+        let dir = app_data_model_dir().ok_or("Could not find APPDATA")?;
+        fs::create_dir_all(&dir).map_err(|e| format!("Could not create {}: {}", dir.display(), e))?;
+        dir
+    };
+    let dest = dest_dir.join("depth_model.onnx");
+
+    let mut cmd = std::process::Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&script)
+        .arg("-Dest")
+        .arg(&dest);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd.output().map_err(|e| format!("Could not start the depth model download: {}", e))?;
+    if output.status.success() && dest.is_file() {
+        return Ok(dest);
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let reason = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("unknown error").trim().to_string();
+    Err(format!("The depth model (about 95 MB) could not be downloaded: {}. Check your internet connection and try again.", reason))
+}
+
+/// Whether the depth model is already on disk (the UI says "downloading"
+/// instead of "generating" when it is not).
+#[tauri::command]
+pub fn depth_model_installed() -> bool {
+    resolve_model_path().is_ok()
+}
+
 fn generate_depth_map_blocking(source_path: String) -> Result<String, String> {
     init_ort()?;
 
@@ -121,7 +197,10 @@ fn generate_depth_map_blocking(source_path: String) -> Result<String, String> {
         return Err(format!("Source file does not exist: {}", source_path));
     }
 
-    let model_path = resolve_model_path()?;
+    let model_path = match resolve_model_path() {
+        Ok(path) => path,
+        Err(_) => download_model()?,
+    };
     // Inspect the header before decoding the full source. A very large image
     // can otherwise consume hundreds of MB before ONNX even starts, which is
     // the main path behind the reported capacity/allocation failure.

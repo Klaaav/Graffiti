@@ -7,8 +7,8 @@
   },
   "scripts": {
     "dev": "astro dev --host 127.0.0.1",
-    "build": "astro build",
-    "build:worker": "astro build",
+    "build": "astro build && node scripts/split-depth-model.mjs",
+    "build:worker": "astro build && node scripts/split-depth-model.mjs",
     "dev:worker": "npm run build:worker && wrangler dev",
     "deploy": "npm run build:worker && wrangler deploy",
     "check:worker": "npm run build:worker && wrangler deploy --dry-run",

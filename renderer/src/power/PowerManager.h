@@ -20,7 +20,7 @@ public:
     static void Update(); // Called periodically to check occlusion/idle
     static PowerState GetState();
     static bool IsPaused();
-    static bool ShouldRenderFrame(int currentFpsCap);
+    static bool ShouldRenderFrame(int currentFpsCap, bool allowIdleThrottle = true);
 
     // Configuration setters
     static void SetIdleTimeout(float pausedSec);

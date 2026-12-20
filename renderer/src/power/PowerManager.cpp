@@ -260,13 +260,13 @@ bool PowerManager::IsPaused() {
         s_currentState == POWER_STATE_HIDDEN_REMOTE_SESSION;
 }
 
-bool PowerManager::ShouldRenderFrame(int currentFpsCap) {
+bool PowerManager::ShouldRenderFrame(int currentFpsCap, bool allowIdleThrottle) {
     if (IsPaused()) {
         return false;
     }
 
     int effectiveFpsCap = currentFpsCap;
-    if (s_currentState == POWER_STATE_VISIBLE_IDLE_LOW_FPS) {
+    if (allowIdleThrottle && s_currentState == POWER_STATE_VISIBLE_IDLE_LOW_FPS) {
         effectiveFpsCap = 10;
     }
 

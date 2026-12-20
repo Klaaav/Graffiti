@@ -6,6 +6,7 @@ import { convertFileSrc } from '@tauri-apps/api/core';
 import { Settings as SettingsIcon } from 'lucide-react';
 // Loaded on first open so three.js stays out of the startup bundle.
 const ModelWallpaperModal = lazy(() => import('./model3d/ModelWallpaperModal'));
+const LiveWallpaperModal = lazy(() => import('./live/LiveWallpaperModal'));
 import './index.css';
 
 import {
@@ -17,7 +18,12 @@ import {
   getModelScene,
   startModelWallpaper,
   stopModelWallpaper,
+  getLiveScene,
+  startLiveWallpaper,
+  stopLiveWallpaper,
+  type LiveScene,
   generateDepthMap,
+  depthModelInstalled,
   getStatus,
   getAdapters,
   getBakedWallpapersDir,
@@ -353,6 +359,7 @@ export default function App() {
   const [boOutlineColor, setBOOutlineColor] = useState('#ffffff');
   const [crFadeWhenResting, setCRFadeWhenResting] = useState(true);
   const [isGeneratingDepth, setIsGeneratingDepth] = useState(false);
+  const [isDownloadingDepthModel, setIsDownloadingDepthModel] = useState(false);
   const [depthError, setDepthError] = useState<string | null>(null);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const initGenerationRef = useRef(0);
@@ -374,6 +381,10 @@ export default function App() {
   const [modelName, setModelName] = useState<string | null>(null);
   const [modelStatus, setModelStatus] = useState<string>('Standby');
   const [modelActive, setModelActive] = useState(false);
+
+  // ─── Live (video) Wallpaper (native LiveWallpaper plugin) ───
+  const [liveName, setLiveName] = useState<string | null>(null);
+  const [liveActive, setLiveActive] = useState(false);
 
   // ─── App Settings ───────────────────────────
   const [appSettings, setAppSettings] = useState<AppSettings>(defaultSettings);
@@ -522,6 +533,8 @@ export default function App() {
       setIsGeneratingDepth(true);
       setDepthError(null);
       try {
+        // The model is downloaded on first use when setup could not fetch it.
+        if (!(await depthModelInstalled().catch(() => true))) setIsDownloadingDepthModel(true);
         const generatedPath = await generateDepthMap(imagePath);
         if (!generatedPath || !(await fileExists(generatedPath))) {
           throw new Error('The depth generator returned no usable depth-map file.');
@@ -541,6 +554,7 @@ export default function App() {
         throw new Error(message);
       } finally {
         setIsGeneratingDepth(false);
+        setIsDownloadingDepthModel(false);
       }
     })();
 
@@ -746,6 +760,9 @@ export default function App() {
           if (startup.session?.effect === 'model3d') {
             const scene = await getModelScene().catch(() => null);
             if (isCurrent() && scene?.model) setModelName(scene.model.split(/[\\/]/).pop() || null);
+          } else if (startup.session?.effect === 'live') {
+            const scene = await getLiveScene().catch(() => null);
+            if (isCurrent() && scene?.video) setLiveName(scene.sourceName || scene.video.split(/[\\/]/).pop() || null);
           }
           return;
         }
@@ -784,6 +801,14 @@ export default function App() {
               if (!canRestoreDesktop()) return;
               setModelName(scene.model.split(/[\\/]/).pop() || null);
               setModelActive(true);
+            } else if (session.effect === 'live') {
+              const scene = await getLiveScene();
+              if (!scene || !scene.video) throw new Error('Saved live wallpaper video is missing.');
+              if (!canRestoreDesktop()) return;
+              await startLiveWallpaper(scene);
+              if (!canRestoreDesktop()) return;
+              setLiveName(scene.sourceName || scene.video.split(/[\\/]/).pop() || null);
+              setLiveActive(true);
             } else if (session.effect === 'web-wallpaper') {
               // The WebView2 wallpaper was replaced by the native 3D renderer.
               // Do not relaunch it; the user can set the model again.
@@ -884,11 +909,13 @@ export default function App() {
         if (!cancelled && desktopOperationRef.current === desktopOperation && status) {
           if (status.fps !== undefined) setLiveFps(status.fps);
           const isModel3D = typeof status.activePlugin === 'string' && /model3d/i.test(status.activePlugin);
+          const isLive = typeof status.activePlugin === 'string' && /livewallpaper/i.test(status.activePlugin);
           setModelActive(isModel3D);
-          if (isModel3D) {
+          setLiveActive(isLive);
+          if (isModel3D || isLive) {
             const ps = typeof status.pluginStatus === 'string' ? status.pluginStatus : '';
-            setModelStatus(ps.startsWith('ready') ? 'Running on desktop'
-              : ps.startsWith('loading') ? 'Loading model…'
+            setModelStatus(ps.startsWith('ready') ? (isLive ? 'Video playing on desktop' : 'Running on desktop')
+              : ps.startsWith('loading') ? (isLive ? 'Loading video…' : 'Loading model…')
               : ps.startsWith('error') ? 'Error: ' + ps.replace(/^error:\s*/, '')
               : 'Starting…');
           } else {
@@ -1495,6 +1522,7 @@ export default function App() {
     desktopOperationRef.current++;
     setModelName(scene.model.split(/[\\/]/).pop() || null);
     setModelActive(true);
+    setLiveActive(false);
     setModelStatus('Running on desktop');
     setActiveEffect(null);
     try {
@@ -1517,10 +1545,47 @@ export default function App() {
 
   const handleStop3D = async () => {
     try {
-      await stopModelWallpaper();
-      await handleModelStopped();
+      if (liveActive) {
+        await stopLiveWallpaper();
+        await handleLiveStopped();
+      } else {
+        await stopModelWallpaper();
+        await handleModelStopped();
+      }
     } catch (err) {
-      console.error('Failed to stop 3D wallpaper:', err);
+      console.error('Failed to stop the wallpaper:', err);
+    }
+  };
+
+  // ─── Live (video) wallpaper ───
+  useEffect(() => {
+    getLiveScene()
+      .then(scene => { if (scene?.video) setLiveName(scene.sourceName || scene.video.split(/[\\/]/).pop() || null); })
+      .catch(() => {});
+  }, []);
+
+  const handleLiveActivated = async (scenePath: string, scene: LiveScene) => {
+    desktopOperationRef.current++;
+    setLiveName(scene.sourceName || scene.video.split(/[\\/]/).pop() || null);
+    setLiveActive(true);
+    setModelActive(false);
+    setModelStatus('Video playing on desktop');
+    setActiveEffect(null);
+    try {
+      await saveActiveSession({ effect: 'live', layerA: scenePath, layerB: '' });
+    } catch (err) {
+      console.error('Failed to save live wallpaper session:', err);
+    }
+  };
+
+  const handleLiveStopped = async () => {
+    desktopOperationRef.current++;
+    setLiveActive(false);
+    setModelStatus('Standby');
+    try {
+      await saveActiveSession(null);
+    } catch (err) {
+      console.error('Failed to clear live wallpaper session:', err);
     }
   };
 
@@ -2427,7 +2492,7 @@ export default function App() {
             {/* Depth Parallax status messages */}
             {selectedEffect === 'Depth Parallax' && isGeneratingDepth && (
               <div style={{ padding: '8px 16px', fontSize: '0.8rem', color: 'var(--highlight)', fontWeight: 600 }}>
-                 Generating ML depth map…
+                 {isDownloadingDepthModel ? 'Downloading the depth model (one time, about 95 MB)…' : 'Generating ML depth map…'}
               </div>
             )}
             {selectedEffect === 'Depth Parallax' && depthError && (
@@ -2506,7 +2571,7 @@ export default function App() {
                       {/* Depth Parallax: depth map status */}
                       {selectedEffect === 'Depth Parallax' && isGeneratingDepth && (
                         <div style={{ fontSize: '0.76rem', color: 'var(--highlight)', fontWeight: 600, padding: '4px 0' }}>
-                           Generating depth map…
+                           {isDownloadingDepthModel ? 'Downloading the depth model (one time, about 95 MB)…' : 'Generating depth map…'}
                         </div>
                       )}
                       {selectedEffect === 'Depth Parallax' && depthError && (
@@ -2619,26 +2684,31 @@ export default function App() {
         <section className="bento-card card-web">
           <div className="web-header-row">
             <div>
-              <h2 className="card-title">3D model wallpaper</h2>
-              <p className="card-subtitle">A .glb model that turns to follow your cursor</p>
+              <h2 className="card-title">3D &amp; live wallpaper</h2>
+              <p className="card-subtitle">A .glb model that follows your cursor, or a looping video clip</p>
             </div>
-            <button className="btn-dark-pill" onClick={() => setOpenModal('modal-web')}>Set Model</button>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+              <button className="btn-dark-pill" onClick={() => setOpenModal('modal-web')}>Set Model</button>
+              <button className="btn-dark-pill" onClick={() => setOpenModal('modal-live')}>Set Video</button>
+            </div>
           </div>
           <div className="web-bars-stack">
             <div className="roadmap-bar muted">
-              <span>Active Model</span>
-              <span>{modelName ?? 'None loaded (.glb)'}</span>
+              <span>{liveActive ? 'Active Video' : 'Active Model'}</span>
+              <span>{liveActive ? (liveName ?? 'Video') : (modelName ?? 'None loaded (.glb)')}</span>
             </div>
             <div className="roadmap-bar highlight-bar">
-              <span>3D Engine State</span>
+              <span>Engine State</span>
               <span>{modelStatus}</span>
             </div>
           </div>
           <div className="web-actions-row">
             <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', fontWeight: 500 }}>
-              Native GPU renderer, idles when the cursor rests
+              Native GPU renderer, pauses behind full-screen apps
             </span>
-            <button className="btn-outline-pill" onClick={handleStop3D} disabled={!modelActive}>Stop 3D Wallpaper</button>
+            <button className="btn-outline-pill" onClick={handleStop3D} disabled={!modelActive && !liveActive}>
+              {liveActive ? 'Stop Live Wallpaper' : 'Stop 3D Wallpaper'}
+            </button>
           </div>
         </section>
 
@@ -3217,6 +3287,18 @@ export default function App() {
             onClose={() => setOpenModal(null)}
             onActivated={handleModelActivated}
             onStopped={handleModelStopped}
+          />
+        </Suspense>
+      )}
+
+      {/* ═══════════════ MODAL: LIVE (VIDEO) WALLPAPER ═══════════════ */}
+      {openModal === 'modal-live' && (
+        <Suspense fallback={<div className="modal-backdrop" />}>
+          <LiveWallpaperModal
+            active={liveActive}
+            onClose={() => setOpenModal(null)}
+            onActivated={handleLiveActivated}
+            onStopped={handleLiveStopped}
           />
         </Suspense>
       )}

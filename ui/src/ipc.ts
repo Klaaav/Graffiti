@@ -56,6 +56,11 @@ export async function generateDepthMap(sourcePath: string): Promise<string> {
     return invoke("generate_depth_map", { sourcePath });
 }
 
+/** False until the Depth Parallax model has been downloaded (setup does this; the app retries on demand). */
+export async function depthModelInstalled(): Promise<boolean> {
+    return invoke("depth_model_installed");
+}
+
 export async function saveBakedWallpaper(filename: string, bytes: Uint8Array): Promise<string> {
     return invoke("save_baked_wallpaper", { filename, bytes });
 }
@@ -158,4 +163,37 @@ export async function setModelSetting(key: string, value: number): Promise<void>
 
 export async function getModelScene(): Promise<ModelScene | null> {
     return invoke("get_model_scene");
+}
+
+// ---- Live (video) wallpaper (LiveWallpaper renderer plugin) ----
+export interface LiveScene {
+    version?: number;
+    /** Managed copy inside %APPDATA%\Graffiti\live\videos (from importLiveVideo). */
+    video: string;
+    /** The file the user picked, for display. */
+    sourceName: string;
+    /** Trim range in seconds; end 0 = to the end of the video. */
+    start: number;
+    end: number;
+    fit: 'fill' | 'fit';
+}
+
+export async function importLiveVideo(filePath: string): Promise<string> {
+    return invoke("import_live_video", { filePath });
+}
+
+export async function startLiveWallpaper(scene: LiveScene): Promise<string> {
+    return invoke("start_live_wallpaper", { scene });
+}
+
+export async function stopLiveWallpaper(): Promise<void> {
+    return invoke("stop_live_wallpaper");
+}
+
+export async function setLiveFit(fit: 'fill' | 'fit'): Promise<void> {
+    return invoke("set_live_fit", { fit });
+}
+
+export async function getLiveScene(): Promise<LiveScene | null> {
+    return invoke("get_live_scene");
 }

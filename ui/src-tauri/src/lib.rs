@@ -1,5 +1,6 @@
 mod depth;
 mod ipc_client;
+mod live;
 mod model3d;
 mod process_control;
 mod renderer_ipc;
@@ -23,6 +24,8 @@ fn acquire_single_instance() -> bool {
         ) -> *mut std::ffi::c_void;
         fn GetLastError() -> u32;
         fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+        fn OpenEventW(access: u32, inherit: i32, name: *const u16) -> *mut std::ffi::c_void;
+        fn SetEvent(handle: *mut std::ffi::c_void) -> i32;
     }
 
     const ERROR_ALREADY_EXISTS: u32 = 183;
@@ -36,6 +39,17 @@ fn acquire_single_instance() -> bool {
     }
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         unsafe { CloseHandle(handle); }
+        // Launching Graffiti again (Start menu, shortcut) while it sits in the
+        // tray should bring its window back, not silently do nothing.
+        const EVENT_MODIFY_STATE: u32 = 0x0002;
+        let event_name = wide(SHOW_EVENT_NAME);
+        let event = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, event_name.as_ptr()) };
+        if !event.is_null() {
+            unsafe {
+                SetEvent(event);
+                CloseHandle(event);
+            }
+        }
         return false;
     }
 
@@ -47,6 +61,44 @@ fn acquire_single_instance() -> bool {
 
 #[cfg(not(windows))]
 fn acquire_single_instance() -> bool { true }
+
+#[cfg(windows)]
+const SHOW_EVENT_NAME: &str = "Local\\GraffitiDesktopShowWindow";
+
+#[cfg(windows)]
+fn wide(s: &str) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    std::ffi::OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+}
+
+/// Shows the main window whenever a second launch signals the named event
+/// (see acquire_single_instance).
+#[cfg(windows)]
+fn listen_for_show_requests(app: tauri::AppHandle) {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateEventW(attrs: *mut std::ffi::c_void, manual_reset: i32, initial: i32, name: *const u16) -> *mut std::ffi::c_void;
+        fn WaitForSingleObject(handle: *mut std::ffi::c_void, ms: u32) -> u32;
+    }
+    const INFINITE: u32 = 0xFFFF_FFFF;
+    const WAIT_OBJECT_0: u32 = 0;
+    let name = wide(SHOW_EVENT_NAME);
+    let event = unsafe { CreateEventW(std::ptr::null_mut(), 0, 0, name.as_ptr()) };
+    if event.is_null() {
+        return;
+    }
+    let event = event as usize; // moved to the thread; lives as long as the process
+    std::thread::spawn(move || loop {
+        if unsafe { WaitForSingleObject(event as *mut std::ffi::c_void, INFINITE) } != WAIT_OBJECT_0 {
+            return;
+        }
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || show_main_window(&handle));
+    });
+}
+
+#[cfg(not(windows))]
+fn listen_for_show_requests(_app: tauri::AppHandle) {}
 
 /// Tells WebView2 whether the settings window is on screen. Hidden in the tray,
 /// the page is marked invisible (Chromium frees its compositor surfaces) and its
@@ -235,6 +287,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
+            listen_for_show_requests(app.handle().clone());
             let quit_i = tauri::menu::MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let show_i =
                 tauri::menu::MenuItem::with_id(app, "show", "Show Settings", true, None::<&str>)?;
@@ -341,7 +394,13 @@ pub fn run() {
             model3d::save_model_scene,
             model3d::set_model_setting,
             model3d::get_model_scene,
+            live::import_live_video,
+            live::start_live_wallpaper,
+            live::stop_live_wallpaper,
+            live::set_live_fit,
+            live::get_live_scene,
             depth::generate_depth_map,
+            depth::depth_model_installed,
             is_autostart,
             file_exists,
             release_ui,

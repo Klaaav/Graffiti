@@ -251,6 +251,37 @@ foreach(SHADER ${BO_SHADERS})
     )
 endforeach()
 
+# LiveWallpaper Plugin (trimmed, looping video wallpaper via Media Foundation)
+add_library(LiveWallpaper SHARED
+    src/plugins/live_wallpaper/LiveWallpaperPlugin.cpp
+)
+target_link_libraries(LiveWallpaper PRIVATE d3d11 dxgi mfplat mfreadwrite mfuuid ole32)
+target_compile_definitions(LiveWallpaper PRIVATE WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS NOMINMAX)
+if(MSVC)
+    target_compile_options(LiveWallpaper PRIVATE /W4 /permissive- /guard:cf /sdl /Zi)
+    target_link_options(LiveWallpaper PRIVATE /GUARD:CF /DYNAMICBASE /NXCOMPAT /DEBUG /OPT:REF /OPT:ICF)
+endif()
+set_target_properties(LiveWallpaper PROPERTIES
+    PREFIX ""
+    PDB_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/pdb"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/Release/plugins"
+    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/Release/plugins"
+    RUNTIME_OUTPUT_DIRECTORY_DEBUG "${CMAKE_BINARY_DIR}/Debug/plugins"
+)
+foreach(SHADER LW_FullscreenVS.hlsl LW_VideoPS.hlsl)
+    if (${SHADER} MATCHES ".*VS.*")
+        set(PROFILE "vs_5_0")
+    else()
+        set(PROFILE "ps_5_0")
+    endif()
+    get_filename_component(SHADER_NAME ${SHADER} NAME_WE)
+    add_custom_command(
+        TARGET LiveWallpaper POST_BUILD
+        COMMAND fxc.exe /nologo /O3 /T ${PROFILE} /E main /Fo "$<TARGET_FILE_DIR:LiveWallpaper>/${SHADER_NAME}.cso" "${CMAKE_CURRENT_SOURCE_DIR}/src/plugins/live_wallpaper/Shaders/${SHADER}"
+        COMMENT "Compiling LiveWallpaper ${SHADER}"
+    )
+endforeach()
+
 # Model3D Plugin (interactive glTF model wallpaper)
 add_library(Model3D SHARED
     src/plugins/model3d/Model3DPlugin.cpp
