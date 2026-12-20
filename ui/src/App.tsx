@@ -29,6 +29,7 @@ import {
   fileExists,
 } from './ipc';
 import { applyWallpaper, setEffect as applyEffectEngine, removeEffect } from './wallpaperManager';
+import { desktopRestoreAllowed, finishStartupRestore } from './uiLifecycle';
 import {
   loadStartupState,
   saveSettings,
@@ -735,6 +736,19 @@ export default function App() {
         // desktop afterwards, and let a user action supersede this restore.
         setSettingsLoaded(true);
         if (!canRestoreDesktop()) return;
+        if (!(await desktopRestoreAllowed)) {
+          // Reopened from the tray: the renderer is still running the saved
+          // session with these settings, so only bring the UI up to date (the
+          // status poll fills in the active effect).
+          void getAdapters().then(adapters => {
+            if (isCurrent()) setGpuAdapters(adapters);
+          }).catch(() => {});
+          if (startup.session?.effect === 'model3d') {
+            const scene = await getModelScene().catch(() => null);
+            if (isCurrent() && scene?.model) setModelName(scene.model.split(/[\\/]/).pop() || null);
+          }
+          return;
+        }
         try {
           await retryStartupCommand('Startup settings', () => applySettingsToBackend(settings, false));
           if (!canRestoreDesktop()) return;
@@ -844,7 +858,11 @@ export default function App() {
         setSettingsLoaded(true);
       }
     };
-    loadAllEffectSettings();
+    // Lets the app release a hidden window (Windows autostart) once the desktop
+    // is restored, and holds a tray release until then.
+    void loadAllEffectSettings().finally(() => {
+      if (isCurrent()) finishStartupRestore();
+    });
 
     return () => {
       cancelled = true;

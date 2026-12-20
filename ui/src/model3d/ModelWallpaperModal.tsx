@@ -8,6 +8,7 @@ import {
   startModelWallpaper, stopModelWallpaper, type ModelScene,
 } from '../ipc';
 import { PreviewEngine, type LoadState, type PreviewSettings } from './previewEngine';
+import { onBeforeUiRelease } from '../uiLifecycle';
 import { FPS_OPTIONS, RANGES, RESOLUTION_OPTIONS, clampValue, defaultScene, normalizeScene, wrapDegrees, type NumericKey } from './sceneSchema';
 
 interface Props {
@@ -136,9 +137,22 @@ export default function ModelWallpaperModal({ active, onClose, onActivated, onSt
     if (liveTimer.current === undefined) liveTimer.current = window.setTimeout(flushLive, LIVE_SEND_MS);
     window.clearTimeout(saveTimer.current);
     saveTimer.current = window.setTimeout(() => {
+      saveTimer.current = undefined;
       if (activeRef.current && sceneRef.current.model) saveModelScene(sceneRef.current).catch(() => {});
     }, SAVE_DEBOUNCE_MS);
   }, [flushLive]);
+  // Closing to the tray destroys the page without unmounting React: save a
+  // pending tweak first.
+  useEffect(() => onBeforeUiRelease(async () => {
+    if (liveTimer.current !== undefined) {
+      window.clearTimeout(liveTimer.current);
+      await flushLive();
+    }
+    if (saveTimer.current === undefined || !activeRef.current || !sceneRef.current.model) return;
+    window.clearTimeout(saveTimer.current);
+    saveTimer.current = undefined;
+    await saveModelScene(sceneRef.current).catch(() => {});
+  }), [flushLive]);
   useEffect(() => () => {
     window.clearTimeout(liveTimer.current);
     // Persist the last tweak if the window closes inside the debounce window.

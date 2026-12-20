@@ -4,8 +4,10 @@ mod model3d;
 mod process_control;
 mod renderer_ipc;
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
 #[cfg(windows)]
 fn acquire_single_instance() -> bool {
@@ -77,13 +79,100 @@ fn set_webview_foreground(window: &tauri::WebviewWindow, foreground: bool) {
     let _ = (window, foreground);
 }
 
-fn show_main_window(app: &tauri::AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        set_webview_foreground(&window, true);
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
+// ---- Tray-only mode ----
+//
+// While Graffiti sits in the tray only this small process and the wallpaper
+// renderer run: the settings window and its WebView2 processes are destroyed,
+// and the window is rebuilt from the installed files when the user opens it.
+//
+// Closing the window: it hides at once, the page is asked to finish (save
+// anything pending, let a startup restore complete) and acknowledges with
+// `release_ui`, and then the window is destroyed. If the page never answers,
+// it is destroyed anyway after RELEASE_FALLBACK.
+//
+// Every show or hide bumps RELEASE_GEN, so a release that was requested before
+// the user reopened the window never destroys the reopened one.
+
+const MAIN_LABEL: &str = "main";
+const RELEASE_EVENT: &str = "graffiti://release-ui";
+const RELEASE_FALLBACK: Duration = Duration::from_secs(15);
+static RELEASE_GEN: AtomicU64 = AtomicU64::new(0);
+/// The first page load in this process restores the desktop session; a page
+/// rebuilt after tray-only mode finds the renderer already running it.
+static DESKTOP_RESTORE_TAKEN: AtomicBool = AtomicBool::new(false);
+
+fn destroy_if_hidden(app: &tauri::AppHandle, generation: u64) {
+    if RELEASE_GEN.load(Ordering::SeqCst) != generation {
+        return; // shown again (or hidden again) since this release was requested
     }
+    if let Some(window) = app.get_webview_window(MAIN_LABEL) {
+        if !window.is_visible().unwrap_or(true) {
+            println!("[UI] Settings window released; running from the tray.");
+            let _ = window.destroy();
+        }
+    }
+}
+
+/// Hides the settings window and starts releasing it.
+fn hide_to_tray(window: &tauri::WebviewWindow) {
+    let _ = window.hide();
+    set_webview_foreground(window, false);
+    let generation = RELEASE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let _ = window.emit_to(MAIN_LABEL, RELEASE_EVENT, generation);
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(RELEASE_FALLBACK).await;
+        destroy_if_hidden(&app, generation);
+    });
+}
+
+/// The page has saved its state and may be destroyed (answer to RELEASE_EVENT).
+#[tauri::command]
+fn release_ui(app: tauri::AppHandle, generation: u64) {
+    destroy_if_hidden(&app, generation);
+}
+
+/// Startup restore finished. A window that was never shown (Windows autostart)
+/// is released straight away.
+#[tauri::command]
+fn ui_restore_finished(app: tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window(MAIN_LABEL) {
+        if !window.is_visible().unwrap_or(true) {
+            hide_to_tray(&window);
+        }
+    }
+}
+
+/// True only for the first page load in this process.
+#[tauri::command]
+fn take_desktop_restore() -> bool {
+    !DESKTOP_RESTORE_TAKEN.swap(true, Ordering::SeqCst)
+}
+
+fn show_main_window(app: &tauri::AppHandle) {
+    RELEASE_GEN.fetch_add(1, Ordering::SeqCst); // cancels any pending release
+    let window = match app.get_webview_window(MAIN_LABEL) {
+        Some(window) => window,
+        None => {
+            let Some(config) = app.config().app.windows.iter().find(|w| w.label == MAIN_LABEL) else {
+                return;
+            };
+            match tauri::WebviewWindowBuilder::from_config(app, config).and_then(|b| b.build()) {
+                Ok(window) => {
+                    let _ = window.set_icon(tauri::include_image!("icons/128x128.png"));
+                    window
+                }
+                Err(err) => {
+                    eprintln!("[UI] Could not reopen the settings window: {}", err);
+                    return;
+                }
+            }
+        }
+    };
+    set_webview_foreground(&window, true);
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
 }
 
 #[cfg(windows)]
@@ -190,8 +279,10 @@ pub fn run() {
             if std::env::args().any(|arg| arg == "--autostart") {
                 #[cfg(windows)]
                 boost_startup_priority();
-                // Started hidden in the tray: keep the page's footprint low.
-                if let Some(window) = app.get_webview_window("main") {
+                // Started hidden in the tray: keep the page's footprint low
+                // until it has restored the desktop (ui_restore_finished then
+                // releases it).
+                if let Some(window) = app.get_webview_window(MAIN_LABEL) {
                     set_webview_foreground(&window, false);
                 }
             } else {
@@ -211,9 +302,10 @@ pub fn run() {
                 // effect continues running. Full shutdown is reserved for
                 // the tray menu's explicit Quit action above.
                 api.prevent_close();
-                let _ = window.hide();
                 if let Some(webview) = window.app_handle().get_webview_window(window.label()) {
-                    set_webview_foreground(&webview, false);
+                    hide_to_tray(&webview);
+                } else {
+                    let _ = window.hide();
                 }
             }
         })
@@ -252,7 +344,18 @@ pub fn run() {
             depth::generate_depth_map,
             is_autostart,
             file_exists,
+            release_ui,
+            ui_restore_finished,
+            take_desktop_restore,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_app, event| {
+            // With the settings window released the app has no windows left;
+            // stay alive in the tray. Only an explicit exit (tray Quit calls
+            // app.exit with a code) ends the process.
+            if let tauri::RunEvent::ExitRequested { code: None, api, .. } = event {
+                api.prevent_exit();
+            }
+        });
 }
