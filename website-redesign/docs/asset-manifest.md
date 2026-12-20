@@ -31,7 +31,8 @@ The hero uses no supplied wallpaper image. Its alternate signal poster is author
 
 ## Verified destinations
 
+- `downloads/Graffiti_2.5.0_x64-setup.exe` is the tracked Version 2.5 (Graffiti wall) NSIS installer, copied from the Tauri release bundle. Its measured size is 9,153,303 bytes (8.73 MiB / 9.15 MB). Like 2.0, setup downloads depth_model.onnx from `/depth/`.
 - `downloads/Graffiti_2.0.0_x64-setup.exe` is the tracked Version 2.0 NSIS installer, copied from the Tauri release bundle. Its measured size is 9,131,874 bytes (8.71 MiB / 9.13 MB). It does not contain depth_model.onnx: setup downloads it from `/depth/` (parts and manifest written into `dist/depth/` by `scripts/split-depth-model.mjs` during the build).
 - `downloads/Graffiti_1.0.0_x64-setup.exe` is the tracked Version 1.0 NSIS installer (the November 16 build). Its measured size is 100,346,054 bytes (95.70 MiB / 100.35 MB).
-- The website's latest-version button and Version 2.0 link point to `https://github.com/Klaaav/Graffiti/raw/refs/heads/master/downloads/Graffiti_2.0.0_x64-setup.exe`; the Version 1.0 link points to the `Graffiti_1.0.0_x64-setup.exe` file beside it.
+- The website's latest-version button and Version 2.5 link point to `https://github.com/Klaaav/Graffiti/raw/refs/heads/master/downloads/Graffiti_2.5.0_x64-setup.exe`; the Version 2.0 and 1.0 links point to the `Graffiti_2.0.0_x64-setup.exe` and `Graffiti_1.0.0_x64-setup.exe` files beside it.
 - Feedback is backed by the same-origin Worker/D1 API; the public list renders safely below the existing form with category, rating, and thumbs voting, while the standalone Tauri admin app handles review state and classification.

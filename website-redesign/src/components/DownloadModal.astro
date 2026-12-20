@@ -1,9 +1,11 @@
 ---
 const downloads = 'https://github.com/Klaaav/Graffiti/raw/refs/heads/master/downloads/';
-const installerFilename = 'Graffiti_2.0.0_x64-setup.exe';
+const installerFilename = 'Graffiti_2.5.0_x64-setup.exe';
 const installerUrl = downloads + installerFilename;
-const previousFilename = 'Graffiti_1.0.0_x64-setup.exe';
+const previousFilename = 'Graffiti_2.0.0_x64-setup.exe';
 const previousUrl = downloads + previousFilename;
+const firstFilename = 'Graffiti_1.0.0_x64-setup.exe';
+const firstUrl = downloads + firstFilename;
 ---
 
 <div class="download-release">
@@ -30,7 +32,20 @@ const previousUrl = downloads + previousFilename;
 
       <div class="release-list">
         <article class="release-card release-card-current">
-          <div class="release-card-topline"><span>VERSION 2.0 / CURRENT</span><strong>STABLE</strong></div>
+          <div class="release-card-topline"><span>VERSION 2.5 / CURRENT</span><strong>STABLE</strong></div>
+          <h3>Graffiti wall 2.5.0</h3>
+          <p>A redesigned app: every section side by side on one scrolling row.</p>
+          <ul>
+            <li>New look with your own highlight and surface colours</li>
+            <li>Video wallpapers start paused, with a zoomable timeline</li>
+            <li>Sliders expand in place; a short walkthrough for first launch</li>
+          </ul>
+          <div class="release-meta"><span>NSIS / WINDOWS</span><span>8.73 MIB</span></div>
+          <a class="button button-primary" href={installerUrl} download={installerFilename} data-analytics-event="download_click">Download Version 2.5 <b aria-hidden="true">↗</b></a>
+        </article>
+
+        <article class="release-card release-card-previous">
+          <div class="release-card-topline"><span>VERSION 2.0 / PREVIOUS</span><strong>ARCHIVED</strong></div>
           <h3>Graffiti 2.0.0</h3>
           <p>Native 3D model and video wallpapers, and a lighter app in the tray.</p>
           <ul>
@@ -40,7 +55,7 @@ const previousUrl = downloads + previousFilename;
             <li>Uses far less memory while closed to the tray</li>
           </ul>
           <div class="release-meta"><span>NSIS / WINDOWS</span><span>8.71 MIB</span></div>
-          <a class="button button-primary" href={installerUrl} download={installerFilename} data-analytics-event="download_click">Download Version 2.0 <b aria-hidden="true">↗</b></a>
+          <a class="button button-ghost" href={previousUrl} download={previousFilename} data-analytics-event="download_click">Download Version 2.0 <b aria-hidden="true">↗</b></a>
         </article>
 
         <article class="release-card release-card-previous">
@@ -48,7 +63,7 @@ const previousUrl = downloads + previousFilename;
           <h3>Graffiti 1.0.0</h3>
           <p>The first release: cursor-reactive effects and the shape-based Gallery.</p>
           <div class="release-meta"><span>NSIS / WINDOWS</span><span>95.70 MIB</span></div>
-          <a class="button button-ghost" href={previousUrl} download={previousFilename} data-analytics-event="download_click">Download Version 1.0 <b aria-hidden="true">↗</b></a>
+          <a class="button button-ghost" href={firstUrl} download={firstFilename} data-analytics-event="download_click">Download Version 1.0 <b aria-hidden="true">↗</b></a>
         </article>
 
         <article class="release-card release-card-planned">
@@ -62,7 +77,7 @@ const previousUrl = downloads + previousFilename;
         </article>
       </div>
 
-      <p class="release-dialog-note">Version 2.0 is the current build; Version 1.0 stays available. Version 2.0 setup downloads the Depth Parallax model (about 95 MB) while it installs. Planned items are subject to change before release.</p>
+      <p class="release-dialog-note">Version 2.5 is the current build; Versions 2.0 and 1.0 stay available. Version 2.0 and later setup downloads the Depth Parallax model (about 95 MB) while it installs. Planned items are subject to change before release.</p>
     </div>
   </dialog>
 </div>

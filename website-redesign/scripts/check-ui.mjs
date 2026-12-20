@@ -18,9 +18,10 @@ const galleryCopy = 'Draw custom shapes and fill them with images or solid color
 const modelIntro = 'Import a GLB model and let it live behind the desktop.';
 const modelCopy = 'Version 2.0 renders models natively on the GPU. The model follows your cursor and is redrawn only while it moves.';
 const downloadCopy = 'A lightweight Windows app for turning the wallpaper you already own into a responsive desktop scene.';
-const downloadNote = 'Version 2.0 is available now; earlier versions and planned upgrades are listed alongside it.';
-const installerURL = 'https://github.com/Klaaav/Graffiti/raw/refs/heads/master/downloads/Graffiti_2.0.0_x64-setup.exe';
-const previousInstallerURL = 'https://github.com/Klaaav/Graffiti/raw/refs/heads/master/downloads/Graffiti_1.0.0_x64-setup.exe';
+const downloadNote = 'Version 2.5 is available now; earlier versions and planned upgrades are listed alongside it.';
+const installerURL = 'https://github.com/Klaaav/Graffiti/raw/refs/heads/master/downloads/Graffiti_2.5.0_x64-setup.exe';
+const previousInstallerURL = 'https://github.com/Klaaav/Graffiti/raw/refs/heads/master/downloads/Graffiti_2.0.0_x64-setup.exe';
+const firstInstallerURL = 'https://github.com/Klaaav/Graffiti/raw/refs/heads/master/downloads/Graffiti_1.0.0_x64-setup.exe';
 
 try {
   for (const scenario of [
@@ -168,10 +169,11 @@ try {
     assert.equal(await page.locator('#download .utility-detail small').innerText(), downloadNote, 'Download availability note is visitor-facing.');
     const latestDownload = page.getByRole('link', { name: /Download latest version/ });
     assert.equal(await latestDownload.getAttribute('href'), installerURL, 'The latest-version button points directly to the repository installer.');
-    assert.equal(await latestDownload.getAttribute('download'), 'Graffiti_2.0.0_x64-setup.exe', 'The latest-version button requests a named installer download.');
+    assert.equal(await latestDownload.getAttribute('download'), 'Graffiti_2.5.0_x64-setup.exe', 'The latest-version button requests a named installer download.');
     await page.getByRole('button', { name: /Browse versions/ }).click();
     await page.locator('#release-dialog[open]').waitFor();
-    assert.equal(await page.locator('#release-dialog').getByText('VERSION 2.0 / CURRENT', { exact: true }).count(), 1, 'Version 2.0 is listed as current.');
+    assert.equal(await page.locator('#release-dialog').getByText('VERSION 2.5 / CURRENT', { exact: true }).count(), 1, 'Version 2.5 is listed as current.');
+    assert.equal(await page.locator('#release-dialog').getByText('VERSION 2.0 / PREVIOUS', { exact: true }).count(), 1, 'Version 2.0 is listed as previous.');
     assert.equal(await page.locator('#release-dialog').getByText('VERSION 1.0 / PREVIOUS', { exact: true }).count(), 1, 'Version 1.0 is listed as previous.');
     assert.equal(await page.locator('#release-dialog').getByText('NEXT / PLANNED', { exact: true }).count(), 1, 'The planned next version is listed.');
     assert.equal(await page.locator('#release-dialog').getByText('Curved shapes in Gallery alongside straight-sided shapes', { exact: true }).count(), 1, 'Curved Gallery shapes are listed as planned.');
@@ -179,8 +181,9 @@ try {
     assert.equal(await page.locator('#release-dialog').getByText('New cursor-reactive effects', { exact: true }).count(), 1, 'New effects are listed as planned.');
     assert.equal(await page.locator('#release-dialog').getByText('Live video wallpapers, trimmed on a timeline', { exact: true }).count(), 1, 'Live wallpapers are listed as shipped in 2.0.');
     const releaseLinks = page.locator('#release-dialog a[download]');
-    assert.equal(await releaseLinks.nth(0).getAttribute('href'), installerURL, 'Version 2.0 points to the repository installer.');
-    assert.equal(await releaseLinks.nth(1).getAttribute('href'), previousInstallerURL, 'Version 1.0 points to its repository installer.');
+    assert.equal(await releaseLinks.nth(0).getAttribute('href'), installerURL, 'Version 2.5 points to the repository installer.');
+    assert.equal(await releaseLinks.nth(1).getAttribute('href'), previousInstallerURL, 'Version 2.0 points to its repository installer.');
+    assert.equal(await releaseLinks.nth(2).getAttribute('href'), firstInstallerURL, 'Version 1.0 points to its repository installer.');
     if (scenario.reducedMotion !== 'reduce' && !scenario.hasTouch) {
       const dialogBounds = await page.locator('#release-dialog').boundingBox();
       const pointerTarget = { x: dialogBounds.x + 80, y: dialogBounds.y + 170 };
