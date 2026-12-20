@@ -10,7 +10,7 @@ import { createPortal } from 'react-dom';
 import { Icon, reducedMotion, useScrollFade } from './controls';
 
 type Phase = 'closed' | 'opening' | 'open' | 'closing';
-interface Geo { top: number; left: number; width: number; start: number; target: number; padR: string }
+interface Geo { top: number; left: number; width: number; start: number; target: number; padR: string; scroll: number }
 
 let current: { close: (instant?: boolean) => void } | null = null;
 export const isDrawerOpen = () => current !== null;
@@ -75,7 +75,7 @@ export function Expandable({ id, pal, sticky = false, noun = 'sliders', children
     closeDrawer(true);
     const cr = card.getBoundingClientRect(), er = el.getBoundingClientRect();
     const top = er.top - 10, left = er.left - 20, start = cr.bottom - top;
-    setGeo({ top, left, width: cr.right - left, start, target: fitTarget(top, start, el.scrollHeight), padR: getComputedStyle(card.firstElementChild || card).paddingRight });
+    setGeo({ top, left, width: cr.right - left, start, target: fitTarget(top, start, el.scrollHeight), padR: getComputedStyle(card.firstElementChild || card).paddingRight, scroll: el.scrollTop });
     setPhase('opening');
   };
 
@@ -87,12 +87,20 @@ export function Expandable({ id, pal, sticky = false, noun = 'sliders', children
     return () => { if (current === me) current = null; };
   }, [phase === 'closed', close]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Start the height transition from the card's edge.
+  // The drawer is laid out at its full height from the first frame and revealed
+  // with a clip from the card's edge: no layout work per frame, and the rows keep
+  // their place (same scroll position, same fade) when they move into the drawer.
   useLayoutEffect(() => {
     if (phase !== 'opening') return;
+    const inner = innerRef.current;
+    if (inner && geo) {
+      inner.scrollTop = geo.scroll;
+      inner.toggleAttribute('data-above', inner.scrollTop > 2);
+      inner.toggleAttribute('data-below', inner.scrollTop + inner.clientHeight < inner.scrollHeight - 2);
+    }
     drawerRef.current?.getBoundingClientRect();
     setPhase('open');
-  }, [phase]);
+  }, [phase]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (phase === 'open') collapseRef.current?.focus({ preventScroll: true });
@@ -139,9 +147,10 @@ export function Expandable({ id, pal, sticky = false, noun = 'sliders', children
       </div>
       {shown && createPortal(
         <div ref={drawerRef} className={`drawer ${pal}${phase === 'open' ? ' open' : ''}`}
-          style={{ top: geo.top, left: geo.left, width: geo.width, height: phase === 'open' ? geo.target : geo.start,
+          style={{ top: geo.top, left: geo.left, width: geo.width, height: geo.target,
+            clipPath: `inset(0 0 ${phase === 'open' ? 0 : Math.max(0, geo.target - geo.start)}px -24px round 0 0 var(--r-xl) 0)`, // left: room for the corner joint
             '--join': `${geo.start}px`, '--dr-pr': geo.padR } as React.CSSProperties}
-          onTransitionEnd={e => { if (e.target === drawerRef.current && e.propertyName === 'height' && phaseRef.current === 'closing') setPhase('closed'); }}>
+          onTransitionEnd={e => { if (e.target === drawerRef.current && e.propertyName === 'clip-path' && phaseRef.current === 'closing') setPhase('closed'); }}>
           <div className="drawer-body"><div ref={innerRef} className="scroll">{children}</div></div>
           <div className="col-foot">
             <button ref={collapseRef} type="button" className="expand up" onClick={() => close()}>

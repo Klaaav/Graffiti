@@ -2482,7 +2482,8 @@ export default function App() {
       if (overlay || isDrawerOpen()) { if (!scrollerFrom(target)) e.preventDefault(); return; }
       if (scrollerFrom(target)) return;
       e.preventDefault();
-      if (tourOpenRef.current) return;
+      // The Gallery canvas uses the wheel itself (zoom / rotate an image): never change section from it.
+      if (tourOpenRef.current || target?.closest('.board-box')) return;
       const t = e.timeStamp, gap = t - W.last;
       W.last = t;
       const horiz = Math.abs(e.deltaX) > Math.abs(e.deltaY);
@@ -2853,7 +2854,6 @@ export default function App() {
               </div>
               <div className="board-box" ref={canvasContainerRef}>
                 <div className="board-fit">
-                  <span className="badge">Canvas ratio: {(!project.aspectRatio || project.aspectRatio === 'auto') ? `Auto (${monitorInfo.label})` : project.aspectRatio}</span>
                 <canvas ref={canvasRef} id="collage-canvas"
                   style={{ cursor: editorState === 'DRAWING' ? 'crosshair' : (dragRef.current?.active ? 'grabbing' : (selectedShape?.imagePath ? 'grab' : 'default')) }}
                   onPointerDown={handleCanvasPointerDown} onPointerMove={handleCanvasPointerMove} onPointerUp={handleCanvasPointerUp}
@@ -2925,7 +2925,7 @@ export default function App() {
                     <div className="shape-list" style={{ marginTop: 6 }}>
                       {project.shapes.map(s => (
                         <button key={s.id} type="button" aria-pressed={s.id === effectiveSelectedShapeId} onClick={() => setSelectedShapeId(s.id)}>
-                          <i style={{ background: resolveShapeColor(s, highlightColor) }} />{s.name}<span>{s.imagePath ? 'Image' : 'Solid'}</span>
+                          <i style={{ background: resolveShapeColor(s, highlightColor) }} /><b className="nm" title={s.name}>{s.name}</b><span>{s.imagePath ? 'Image' : 'Solid'}</span>
                         </button>
                       ))}
                     </div>
@@ -2933,7 +2933,7 @@ export default function App() {
                   {selectedShape && (
                     <>
                       <div className="row between group-h">
-                        <span className="lbl">{selectedShape.name}</span>
+                        <span className="lbl nm" title={selectedShape.name}>{selectedShape.name}</span>
                         <button type="button" className="link" onClick={() => handleDeleteShape(selectedShape.id)}>Delete shape</button>
                       </div>
                       <div className="sub-panel" style={{ marginTop: 6 }}>

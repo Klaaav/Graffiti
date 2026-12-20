@@ -82,6 +82,16 @@ export default function EffectPreview({ effect, imageA, imageB, params, outlineC
       return near;
     };
 
+    // A canvas can lose its GPU memory (the GPU process restarts when the window
+    // is resized or memory runs short). The cached layers then come back blank and
+    // the preview stays black, so rebuild everything from the decoded images.
+    const rebuild = () => {
+      scaledCache.clear();
+      near = null; nearKey = '';
+      mask.width = tmp.width = W; mask.height = tmp.height = H;
+      redraw();
+    };
+
     const resize = () => {
       const r = cv.getBoundingClientRect();
       DPR = Math.min(2, window.devicePixelRatio || 1);
@@ -99,6 +109,7 @@ export default function EffectPreview({ effect, imageA, imageB, params, outlineC
       ptr.x += ptr.vx * dt * 6; ptr.y += ptr.vy * dt * 6;
       if (!Number.isFinite(ptr.x)) { ptr.x = ptr.tx; ptr.y = ptr.ty; ptr.vx = ptr.vy = 0; }
 
+      if (ctx.isContextLost?.()) return; // wait for contextrestored
       const A = scaled(imageA);
       ctx.clearRect(0, 0, W, H);
       if (!A) return;
@@ -213,11 +224,24 @@ export default function EffectPreview({ effect, imageA, imageB, params, outlineC
       wake();
     };
     const leave = () => { ptr.inside = false; runUntil = performance.now() + 1500; };
+    let settle = 0;
+    const afterResize = () => { window.clearTimeout(settle); settle = window.setTimeout(rebuild, 250); };
+    const onVisible = () => { if (!document.hidden) rebuild(); };
     cv.addEventListener('pointermove', move);
     cv.addEventListener('pointerleave', leave);
+    cv.addEventListener('contextrestored', rebuild);
+    window.addEventListener('resize', afterResize);
+    document.addEventListener('visibilitychange', onVisible);
     const ro = new ResizeObserver(resize); ro.observe(cv);
     api.current = { redraw };
-    return () => { cancelAnimationFrame(raf); ro.disconnect(); cv.removeEventListener('pointermove', move); cv.removeEventListener('pointerleave', leave); api.current = null; };
+    return () => {
+      cancelAnimationFrame(raf); window.clearTimeout(settle); ro.disconnect();
+      cv.removeEventListener('pointermove', move); cv.removeEventListener('pointerleave', leave);
+      cv.removeEventListener('contextrestored', rebuild);
+      window.removeEventListener('resize', afterResize);
+      document.removeEventListener('visibilitychange', onVisible);
+      api.current = null;
+    };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
