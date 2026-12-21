@@ -59,6 +59,10 @@ export default function LiveCard({ active, visible, status, onActivated, onStopp
   const [frames, setFrames] = useState<HTMLCanvasElement[]>([]);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  // The preview <video> exists only while this card is in view: a loaded video
+  // holds decoder memory in the WebView's GPU process (RAM on integrated GPUs).
+  const [videoEl, setVideoEl] = useState<HTMLVideoElement | null>(null);
+  const bindVideo = useCallback((el: HTMLVideoElement | null) => { videoRef.current = el; setVideoEl(el); }, []);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
   const playheadRef = useRef<HTMLDivElement | null>(null);
@@ -114,7 +118,10 @@ export default function LiveCard({ active, visible, status, onActivated, onStopp
     const v = videoRef.current;
     if (!v) return;
     const d = Number.isFinite(v.duration) ? v.duration : 0;
-    setInfo({ duration: d, width: v.videoWidth, height: v.videoHeight });
+    // Coming back to the card reloads the same video: keep the same info object so
+    // the filmstrip is not captured again.
+    setInfo(prev => prev && prev.duration === d && prev.width === v.videoWidth && prev.height === v.videoHeight
+      ? prev : { duration: d, width: v.videoWidth, height: v.videoHeight });
     setPreviewError(null);
     const s = clamp(rangeRef.current.start, 0, Math.max(0, d - MIN_CLIP));
     const e = rangeRef.current.end > 0 ? clamp(rangeRef.current.end, s + MIN_CLIP, d) : d;
@@ -130,8 +137,16 @@ export default function LiveCard({ active, visible, status, onActivated, onStopp
 
   // ---- Looping playback inside the range, playhead follow ----
   useEffect(() => {
-    const v = videoRef.current;
+    const v = videoEl;
     if (!v || !info) return;
+    const place = () => {
+      const head = playheadRef.current;
+      if (head && info.duration > 0) head.style.left = `${(v.currentTime / info.duration) * 100}%`;
+    };
+    v.addEventListener('seeked', place);
+    place();
+    // Animate only while something moves; a paused preview costs nothing.
+    if (!playing && !dragging) return () => v.removeEventListener('seeked', place);
     let raf = 0;
     const tick = () => {
       const { start: s, end: e } = rangeRef.current;
@@ -147,15 +162,15 @@ export default function LiveCard({ active, visible, status, onActivated, onStopp
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [info]);
+    return () => { cancelAnimationFrame(raf); v.removeEventListener('seeked', place); };
+  }, [info, videoEl, playing, dragging]);
 
   useEffect(() => {
-    const v = videoRef.current;
+    const v = videoEl;
     if (!v || !info) return;
     if (playing && !dragging) void v.play().catch(() => setPlaying(false));
     else v.pause();
-  }, [playing, dragging, info]);
+  }, [playing, dragging, info, videoEl]);
 
   // ---- Filmstrip: capture frames once per video into small canvases ----
   // A separate hidden video seeks through the file; frames are drawn straight
@@ -167,7 +182,7 @@ export default function LiveCard({ active, visible, status, onActivated, onStopp
     const w = Math.round(h * Math.min(2.4, Math.max(0.5, info.width / info.height)));
     const probe = document.createElement('video');
     probe.muted = true;
-    probe.preload = 'auto';
+    probe.preload = 'metadata'; // fetch only what each seek needs
     probe.src = convertFileSrc(path);
     const seek = (t: number) => new Promise<void>((resolve, reject) => {
       const done = () => { probe.removeEventListener('seeked', done); probe.removeEventListener('error', fail); resolve(); };
@@ -386,12 +401,12 @@ export default function LiveCard({ active, visible, status, onActivated, onStopp
       <div className="vid-stage" style={{ '--ar': String(screenAspect) } as React.CSSProperties}>
         <div className="vw">
           <div className={`vid${fit === 'fit' ? ' fit' : ''}`}>
-            {path && (
-              <video key={path} ref={videoRef} src={convertFileSrc(path)} muted playsInline preload="metadata"
+            {path && visible && (
+              <video key={path} ref={bindVideo} src={convertFileSrc(path)} muted playsInline preload="metadata"
                 onLoadedMetadata={onLoadedMetadata} onError={onVideoError}
                 onClick={() => info && setPlaying(p => !p)} aria-label="Video preview" />
             )}
-            {(!path || previewError || !info) && (
+            {(!path || previewError || (!info && visible)) && (
               <div className={`empty${previewError ? ' bad' : ''}`}>
                 {!path ? 'Choose a video to begin' : previewError ?? 'Loading preview…'}
               </div>
